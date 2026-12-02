@@ -41,3 +41,11 @@ Blocked by: T5.
 ## T10. Branding
 Apply the crate name, mascot, and logo from supplied assets.
 Blocked by: owner supplies assets.
+
+## T11. Disable update and install pointing at upstream T3
+`crate update` and the installer (apps/server/src/cli/install.ts, t3.codes) must not replace crate with stock T3. Disable or redirect to crate's own releases.
+Blocked by: T1 (merged). Must land before any release.
+
+## T12. Remaining T3 user-facing strings
+Leftover "t3"/"T3" text in CLI output (pair.ts around line 587, connect.ts, connect.test.ts). Keep feedback subject names (API contract) unchanged.
+Blocked by: T1 (merged).
