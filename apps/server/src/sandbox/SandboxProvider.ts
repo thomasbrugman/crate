@@ -12,7 +12,33 @@ export interface CrateRunResult {
   readonly stderr: string;
 }
 
+export interface CrateStartOptions {
+  readonly name?: string;
+  readonly cwd?: string;
+  /** Process environment. Secrets go here, never into files or snapshots. */
+  readonly env?: Record<string, string>;
+  /** Wait until this port accepts connections. */
+  readonly readyPort?: number;
+  readonly readyTimeoutMs?: number;
+}
+
+export interface CrateProcess {
+  readonly name: string;
+  logs(): Promise<string>;
+  stop(): Promise<void>;
+}
+
+export interface CratePreview {
+  readonly url: string;
+  /** Headers every request to `url` must carry (Upstash uses a bearer header). */
+  readonly headers: Record<string, string>;
+}
+
 export interface CrateBox {
+  /** Start a long-running process and optionally wait for a port. */
+  start(command: string, options?: CrateStartOptions): Promise<CrateProcess>;
+  /** A reachable URL for a port inside the box. */
+  preview(port: number): Promise<CratePreview>;
   run(command: string): Promise<CrateRunResult>;
   writeFile(path: string, contents: string): Promise<void>;
   readFile(path: string): Promise<string>;
@@ -29,6 +55,24 @@ type SdkBox = Awaited<ReturnType<typeof createSandbox>>;
 
 function wrapBox(box: SdkBox): CrateBox {
   return {
+    async start(command, options = {}) {
+      const handle = await box.start(command, {
+        ...(options.name ? { name: options.name } : {}),
+        ...(options.cwd ? { cwd: options.cwd } : {}),
+        ...(options.env ? { env: options.env } : {}),
+        ...(options.readyPort ? { ready: { port: options.readyPort } } : {}),
+        ...(options.readyTimeoutMs ? { readyTimeoutMs: options.readyTimeoutMs } : {}),
+      });
+      return {
+        name: handle.name,
+        logs: async () => (await handle.logs()).text,
+        stop: () => handle.stop(),
+      };
+    },
+    async preview(port) {
+      const preview = await box.preview(port);
+      return { url: preview.url, headers: preview.headers ?? {} };
+    },
     async run(command) {
       const result = await box.run(command);
       return { ok: result.ok, stdout: result.stdout, stderr: result.stderr };

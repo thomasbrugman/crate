@@ -27,3 +27,18 @@ describe("CrateSandboxProvider (memory)", () => {
     }
   });
 });
+
+describe("CrateBox.start and preview (memory)", () => {
+  it("starts a process and returns a preview", async () => {
+    const box = await makeMemoryProvider().create();
+    try {
+      const proc = await box.start("sleep 30", { name: "sleeper" });
+      expect(proc.name).toBe("sleeper");
+      const preview = await box.preview(3773);
+      expect(preview.url).toContain("3773");
+      await proc.stop();
+    } finally {
+      await box.destroy();
+    }
+  });
+});
