@@ -15,15 +15,15 @@ Run one agent session (Claude Code, API key) inside an Upstash Box instead of on
 Blocked by: T2. Done when: a thread in the UI runs a prompt in a Box and shows the result.
 
 ## T4. Credential store
-Host-side API key storage and per-session injection. Keys never written to snapshots or logs.
+Host-side API key and per-repo GitHub token storage and per-session injection. No cloud storage. Keys never written to snapshots or logs.
 Blocked by: T3. Done when: a session uses an injected key and a snapshot scan finds no key.
 
 ## T5. Environment snapshot
-"Set up repo" clones, installs, runs the setup script, snapshots. Sessions start from the snapshot.
+"Set up repo" clones, installs, runs the `t3.json` setup script, snapshots. Sessions start from the snapshot.
 Blocked by: T3. Done when: second session on the same repo starts without clone or install, and timing is shown.
 
-## T6. Snapshot refresh
-Snapshot key (repo, branch, lockfile hash). Rebuild on key change or manual refresh. Delete stale snapshots.
+## T6. Snapshot refresh and Box lifetime
+Snapshot key (repo, branch, lockfile hash). Rebuild on key change or manual refresh. Delete stale snapshots per provider expiry. Idle auto-stop (30 min default, configurable), running-Box list with stop button.
 Blocked by: T5.
 
 ## T7. Codex harness in Box
