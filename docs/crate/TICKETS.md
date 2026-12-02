@@ -1,0 +1,43 @@
+# Tickets (tracer bullets, in order)
+
+Each ticket ends with something runnable. "Blocked by" lists prerequisites.
+
+## T1. Rename and run
+Rename CLI and package to crate, keep behaviour. `crate` starts the web UI locally. No branding yet.
+Blocked by: none. Done when: `crate` boots and a local session still works.
+
+## T2. Provider seam
+Add a `SandboxProvider` module backed by @opencoredev/sandbox-sdk, with an in-memory provider for tests.
+Blocked by: T1. Done when: tests create a sandbox, run a command, read a file through the seam.
+
+## T3. Session in a Box
+Run one agent session (Claude Code, API key) inside an Upstash Box instead of on the Host. Stream output to the existing UI.
+Blocked by: T2. Done when: a thread in the UI runs a prompt in a Box and shows the result.
+
+## T4. Credential store
+Host-side API key storage and per-session injection. Keys never written to snapshots or logs.
+Blocked by: T3. Done when: a session uses an injected key and a snapshot scan finds no key.
+
+## T5. Environment snapshot
+"Set up repo" clones, installs, runs the setup script, snapshots. Sessions start from the snapshot.
+Blocked by: T3. Done when: second session on the same repo starts without clone or install, and timing is shown.
+
+## T6. Snapshot refresh
+Snapshot key (repo, branch, lockfile hash). Rebuild on key change or manual refresh. Delete stale snapshots.
+Blocked by: T5.
+
+## T7. Codex harness in Box
+Same as T3 for Codex with an API key.
+Blocked by: T4.
+
+## T8. Upstream sync script
+Script that finds the newest stable t3code tag, merges to a sync branch, opens a PR.
+Blocked by: T1. Done when: a dry run reports the next merge and opens a PR.
+
+## T9. Self-hosting docs
+Docs for `crate` and `crate serve` on a laptop or a server, env vars, provider keys.
+Blocked by: T5.
+
+## T10. Branding
+Apply the crate name, mascot, and logo from supplied assets.
+Blocked by: owner supplies assets.
