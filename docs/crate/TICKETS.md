@@ -11,7 +11,7 @@ Add a `SandboxProvider` module backed by @opencoredev/sandbox-sdk, with an in-me
 Blocked by: T1. Done when: tests create a sandbox, run a command, read a file through the seam.
 
 ## T3. Session in a Box
-Run one agent session (Claude Code, API key) inside an Upstash Box instead of on the Host. Stream output to the existing UI.
+Run one agent session (Claude Code, API key) inside an Upstash Box instead of on the Host. The Box runs its own crate server; the UI connects to it as a remote environment through a host gateway (design: docs/crate/design/T3-session-in-box.md).
 Blocked by: T2. Done when: a thread in the UI runs a prompt in a Box and shows the result.
 
 ## T4. Credential store
