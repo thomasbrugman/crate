@@ -193,3 +193,18 @@ Box; paused Boxes show as paused.
 4. BoxLifecycle service (persisted registry, start-time reconcile, resume-restart, optional
    idle DESTROY with busy signal and hard cap, post-auto-pause auto-snapshot sweep) +
    running-Boxes endpoint + settings UI with stop button.
+
+**PR 4 status.** Split in two. 4a (this PR): seam `CrateBox.id`, `provider.connect(id)`,
+read-only `provider.listSnapshotIds()`, and the `BoxLifecycle` service (persisted registry,
+reconcile by recorded id, `ensureRunning` with caller-supplied health/restart callbacks, idle
+DESTROY with busy signal and hard cap, auto-snapshot sweep). 4b (next, needs the session
+integration that does not exist yet): the composition root that creates session Boxes, the
+server-start `sweepSnapshots` + `reconcile` calls, the running-Boxes endpoint and the settings
+stop button. The sandbox module has no caller in the server today, so wiring it first would
+mean inventing the session-start integration inside a lifecycle PR.
+
+Auto-snapshot sweep caveat: it journals snapshot ids that are not in the baseline taken before
+crate's first Box, only while a recorded Box is paused, with a 1 h grace and a warning log
+naming the ids. A snapshot the user creates on the same account during a pause window would
+look identical to an auto-snapshot, so the baseline-and-grace design limits but does not
+remove that risk.
