@@ -32,10 +32,11 @@ export interface BoxEnvironment {
   stop(): Promise<void>;
 }
 
-export async function startBoxEnvironment(
-  options: BoxEnvironmentOptions,
-): Promise<BoxEnvironment> {
-  const box: CrateBox = await options.provider.create(options.secrets ? { secrets: options.secrets } : {});
+/** Start the crate server in a box the caller already created (e.g. one from a snapshot). */
+export async function startServerInBox(
+  box: CrateBox,
+  options: { serverCommand: string; cwd?: string; readyTimeoutMs?: number },
+): Promise<{ preview: CratePreview; logs(): Promise<string>; stop(): Promise<void> }> {
   let server: CrateProcess | undefined;
   try {
     server = await box.start(options.serverCommand, {
@@ -48,16 +49,34 @@ export async function startBoxEnvironment(
     const preview = await box.preview(BOX_SERVER_PORT);
     const started = server;
     return {
-      provider: options.provider.name,
       preview,
       logs: () => started.logs(),
       stop: async () => {
         await started.stop().catch(() => undefined);
-        await box.destroy();
       },
     };
   } catch (cause) {
     await server?.stop().catch(() => undefined);
+    throw cause;
+  }
+}
+
+export async function startBoxEnvironment(
+  options: BoxEnvironmentOptions,
+): Promise<BoxEnvironment> {
+  const box: CrateBox = await options.provider.create(options.secrets ? { secrets: options.secrets } : {});
+  try {
+    const server = await startServerInBox(box, options);
+    return {
+      provider: options.provider.name,
+      preview: server.preview,
+      logs: server.logs,
+      stop: async () => {
+        await server.stop();
+        await box.destroy();
+      },
+    };
+  } catch (cause) {
     await box.destroy().catch(() => undefined);
     throw cause;
   }
