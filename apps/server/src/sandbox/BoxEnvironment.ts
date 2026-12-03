@@ -1,7 +1,8 @@
 /**
  * Ticket T3, step 1: a Box that runs its own crate server (design option A,
  * docs/crate/design/T3-session-in-box.md). The host creates the box, starts the server with the
- * secrets in its process environment, waits for the port and returns where to reach it.
+ * secrets as SDK secrets (redacted from logs, never plain process env), waits for the port and
+ * returns where to reach it.
  */
 import type {
   CrateBox,

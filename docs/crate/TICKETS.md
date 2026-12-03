@@ -61,3 +61,15 @@ Added: stop() rejecting, preview() failing after the server started, destroy() r
 
 ## T16. Host gateway for Box environments (T3 step 3)
 See docs/crate/design/T3-gateway.md. Blocked by: T3 step 1 (merged).
+
+## T17. Guard against secrets in start({ env })
+Make CrateBox.start() reject or warn when env contains values that were passed as secrets, so a secret cannot leak into spec.json, restart.json or out.log by mistake.
+Blocked by: none.
+
+## T18. Check short-secret redaction in the SDK
+Measure how the SDK redacts very short secrets (a few characters) on a real Box. Short values may be missed or may mangle unrelated output. Document the minimum safe length.
+Blocked by: none.
+
+## T19. Note: redaction is exact-string only
+The SDK redacts the exact secret value only. Encoded, split or transformed values (base64, URL-encoded, line-wrapped) are not redacted. Add this to design/T3-secrets-in-box.md and the self-hosting docs (T9).
+Blocked by: none.
