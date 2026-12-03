@@ -219,31 +219,27 @@ export class BoxLifecycle {
   }
 
   /**
-   * After a platform auto-pause: list the account's snapshots ONCE (read-only) and journal any
-   * id that is neither in the baseline taken before crate's first Box nor already journaled,
-   * as delete-pending after a grace period. Runs only while a recorded box is paused. The
-   * journal sweeper then deletes those recorded ids one by one. Returns the journaled ids.
-   * Caveat: a snapshot the user creates on the same account during a pause window would look
-   * the same; the grace period and the warning log are the mitigation.
+   * After a platform auto-pause: list the account's snapshots ONCE (read-only) and REPORT ids
+   * that are neither in the baseline taken before crate's first Box nor already journaled.
+   * Crate never deletes them: it did not record them, so it cannot know they are its own (a
+   * snapshot the user creates during a pause window looks identical). They go to the log and
+   * the running-Boxes list so the user can check and delete them by hand. Runs only while a
+   * recorded box is paused. Deletion stays limited to ids crate journaled at creation.
    */
   async sweepAutoSnapshots(): Promise<string[]> {
     const { provider, journal } = this.o;
-    if (!provider.listSnapshotIds || !journal) return [];
+    if (!provider.listSnapshotIds) return [];
     const records = await this.list();
     if (!records.some((r) => r.state === "paused")) return [];
     const current = (await provider.listSnapshotIds()).filter(isSnapshotId);
     const data = await this.withLock(() => this.load());
     const baseline = new Set(data.baselineSnapshots ?? []);
-    const journaled = new Set((await journal.all()).map((r) => r.id));
-    const now = this.now();
-    const found: string[] = [];
-    for (const id of current) {
-      if (baseline.has(id) || journaled.has(id)) continue;
-      await journal.ensureDeletePending(id, now + (this.o.autoSnapshotGraceMs ?? 3_600_000), now);
-      found.push(id);
-    }
+    const journaled = new Set((await journal?.all() ?? []).map((r) => r.id));
+    const found = current.filter((id) => !baseline.has(id) && !journaled.has(id));
     if (found.length > 0) {
-      console.warn(`crate: journaled ${found.length} auto-pause snapshot(s) for deletion: ${found.join(", ")}`);
+      console.warn(
+        `crate: ${found.length} snapshot(s) appeared after a box paused and were not created by crate; not deleting: ${found.join(", ")}`,
+      );
     }
     return found;
   }

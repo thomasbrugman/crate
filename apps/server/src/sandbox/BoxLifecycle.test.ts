@@ -114,7 +114,7 @@ describe("BoxLifecycle", () => {
     expect(await lifecycle.list()).toEqual([]);
   });
 
-  it("journals only new auto-snapshots, only while a box is paused, never baseline ones", async () => {
+  it("reports only new snapshots, only while a box is paused, never baseline ones", async () => {
     const { provider, lifecycle, journal } = await setup();
     const userBox = await provider.create(undefined);
     const userSnap = await userBox.snapshot("user-own");
@@ -132,7 +132,7 @@ describe("BoxLifecycle", () => {
     expect(userSnap).not.toBe(stray);
   });
 
-  it("journals a UUID auto-snapshot after pause and leaves the baseline alone", async () => {
+  it("reports (never journals or deletes) a UUID snapshot that appears after a pause", async () => {
     const base = "00000000-0000-4000-8000-0000000000b1";
     const fresh = "00000000-0000-4000-8000-0000000000f1";
     let ids = [base];
@@ -151,11 +151,8 @@ describe("BoxLifecycle", () => {
     await lc.markState("s1", "paused");
     ids = [base, fresh];
     expect(await lc.sweepAutoSnapshots()).toEqual([fresh]);
-    const record = (await journal.all())[0];
-    expect(record).toMatchObject({ id: fresh, state: "delete-pending" });
-    expect(record?.deleteAfter).toBe(5_000_000 + 3_600_000);
-    // Second sweep does not re-journal.
-    expect(await lc.sweepAutoSnapshots()).toEqual([]);
+    // Report only: nothing is journaled, so nothing can ever be deleted from this list.
+    expect(await journal.all()).toEqual([]);
     void lifecycle;
   });
 

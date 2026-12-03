@@ -203,8 +203,9 @@ server-start `sweepSnapshots` + `reconcile` calls, the running-Boxes endpoint an
 stop button. The sandbox module has no caller in the server today, so wiring it first would
 mean inventing the session-start integration inside a lifecycle PR.
 
-Auto-snapshot sweep caveat: it journals snapshot ids that are not in the baseline taken before
-crate's first Box, only while a recorded Box is paused, with a 1 h grace and a warning log
-naming the ids. A snapshot the user creates on the same account during a pause window would
-look identical to an auto-snapshot, so the baseline-and-grace design limits but does not
-remove that risk.
+Auto-snapshot handling is REPORT-ONLY. Crate deletes only snapshot ids it journaled at
+creation. After a recorded box pauses, the sweep lists the account's snapshots once
+(read-only) and reports ids that are not in the pre-first-Box baseline and not journaled, to
+the log and the running-Boxes list. It never deletes them: a snapshot the user creates during
+a pause window is indistinguishable from an auto-snapshot, and the user's own snapshots are
+not crate's to delete.
