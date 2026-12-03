@@ -18,16 +18,15 @@ import type { CrateBox, CrateSandboxProvider, CrateStartOptions } from "./Sandbo
 const platform = () => Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 
 /** A fresh store in its own temp directory, so tests never share state. */
-const layerFresh = () =>
+const layerFresh = (prefix = "crate-credentials-test-") =>
   CredentialStore.layer.pipe(
     Layer.provideMerge(ServerSecretStore.layer),
-    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "crate-credentials-test-" })),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix })),
     Layer.provideMerge(platform()),
   );
 
-const fresh = <A, E>(
-  effect: Effect.Effect<A, E, CredentialStore.CredentialStore | ServerSecretStore.ServerSecretStore>,
-) => effect.pipe(Effect.provide(layerFresh()));
+const fresh = <A, E, R>(effect: Effect.Effect<A, E, R>, prefix?: string) =>
+  effect.pipe(Effect.provide(layerFresh(prefix)));
 
 const SECRET = "sk-test-secret-value-123";
 const failureText = (exit: Exit.Exit<unknown, unknown>) => String(exit) + JSON.stringify(exit);
@@ -211,8 +210,11 @@ it.effect("secrets directory is 0700 and files are 0600, also when the directory
       assert.strictEqual(mode, 0o600, file);
     }
   }).pipe(
-    Effect.provide(ServerConfig.layerTest(process.cwd(), { prefix: "crate-credentials-perm-" })),
-    Effect.provide(platform()),
+    Effect.provide(
+      ServerConfig.layerTest(process.cwd(), { prefix: "crate-credentials-perm-" }).pipe(
+        Layer.provideMerge(platform()),
+      ),
+    ),
   ),
 );
 
