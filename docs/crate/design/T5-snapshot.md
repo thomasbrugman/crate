@@ -1,6 +1,6 @@
 # T5: environment snapshot (design)
 
-Status: revised after review. No code yet.
+Status: PR 1 (seam) and PR 2 (EnvironmentSetup) merged; PR 3 (SessionStart) in review; PR 4 (real-Box scan test) open.
 
 ## What T5 adds
 "Set up repo" builds a cached environment once per Snapshot key; every session starts from it. The build uses two Boxes so that install and the project's setup script never run near a secret:
@@ -13,21 +13,21 @@ Status: revised after review. No code yet.
 The crate server is installed in the build Box but never started there or in the clone Box. A started server would write its database, logs and pairing state into the snapshot.
 
 ## Clone and session git auth
-- The token never appears in a remote URL, in `.git/config`, or in process argv. Clone runs with `GIT_ASKPASS`: a 0700 script under `/tmp` that prints `$GITHUB_TOKEN` (the value stays in the SDK secret, the script holds nothing), the remote stays `https://github.com/<owner>/<repo>.git`, and the script is deleted right after clone.
-- Sessions get the same per-repo token through `sessionSecrets` (T4). Before the crate server starts in the session Box, the host writes the same askpass wrapper there; the server sets `GIT_ASKPASS` for its git child processes, so fetch, checkout and push authenticate the same way. Push needs a token with contents write scope; setup works with read-only, so a read-only token fully covers T5 and push remains a token-scope choice at key entry (T4 settings UI).
+- The token never appears in a remote URL, in `.git/config`, or in process argv. Git runs with `credential.helper=` cleared and a credential helper pinned to `https://github.com` on the command line (`git -c credential.helper= -c credential.https://github.com.helper='!<script>'`): a 0700 script under `/tmp` that prints `$GITHUB_TOKEN` (the value stays in the SDK secret, the script holds nothing). `GIT_TERMINAL_PROMPT=0` makes git fail rather than prompt. The remote stays `https://github.com/<owner>/<repo>.git`, built from the validated owner/name. The script is deleted right after the setup clone.
+- Sessions get the same per-repo token through `sessionSecrets` (T4). Session start writes the same credential helper in the session Box and runs fetch/checkout with the same pinned `-c` flags; the helper file stays for the server's own fetch/push (wiring the server's git child processes to the same flags is a follow-up ticket: `-c` is per-invocation, not persistent). Push needs a token with contents write scope; setup works with read-only, so a read-only token fully covers T5 and push remains a token-scope choice at key entry (T4 settings UI).
 
 ## Safety rules (before every snapshot)
 1. **No process running.** Stop every process started in the Box and verify at OS level (`ps` shows no leftover user processes). A running secret process leaves the key in `/tmp/.sandbox-sdk/procs/<name>/redact.sed` (see T3-secrets-in-box.md); stopping removes it.
-2. **Clean.** Remove `/tmp/.sandbox-sdk/procs`, the askpass script, shell history files, and package-manager caches and rc files written during install (`~/.npmrc`, `~/.config`, cache directories). Nothing in a snapshot should carry state from the build.
-3. **Scan for real secret values.** Before snapshotting, search the Box filesystem (`/tmp`, `/home`, `/workspace`, the repo checkout; skip `/proc`, `/sys`) for every secret value that Box ever held, in three encodings: plain, base64 and URL-encoded. Any hit refuses the snapshot and fails the build loudly. The clone Box scans for the GitHub token; the build Box holds no secrets and scans clean by construction.
-4. **Snapshot-scan test.** Build a snapshot with a dummy secret in play, restore a Box from it, grep the filesystem for the value in the same three encodings. The test fails if the value appears anywhere.
+2. **Clean.** Remove `/tmp/.sandbox-sdk/procs`, the credential helper script, shell history files, and package-manager caches and rc files written during install (`~/.npmrc`, `~/.config`, cache directories). Nothing in a snapshot should carry state from the build.
+3. **Scan for real secret values.** Before snapshotting, search the Box filesystem (default roots `/tmp`, `/home`, `/workspace`, `/root`, `/etc`, `/var`, plus the checkout workdir) for every secret value that Box ever held, in four encodings: plain, base64, URL-encoded and base64(`x-access-token:<value>`) (git basic-auth alignment). The scan fails closed: an unset variable, an empty pattern set or a grep error refuses the snapshot. Any hit refuses the snapshot and fails the build loudly, printing paths, never values. The clone Box scans for the GitHub token; the build Box holds no secrets and scans clean by construction.
+4. **Snapshot-scan test.** Build a snapshot with a dummy secret in play, restore a Box from it, grep the filesystem for the value in the same four encodings. The test fails if the value appears anywhere.
 
 ## Staleness and the snapshot registry
-- **Snapshot key:** provider + Box image + provider account + host user + repo + branch + commit SHA + hash of every lockfile + hash of the setup script + crate build version. Snapshots are never reused across keys, and never across crate users.
+- **Snapshot key:** provider + Box image + provider account + host user + repo + branch + commit SHA + hash of every lockfile + hash of the repo's `t3.json` + crate build version + the exact install commands + the checkout workdir. When a setup script runs, the registry key additionally mixes in a hash of the exact setup script string. Snapshots are never reused across keys, and never across crate users. After the clone, the checked-out commit's lockfiles and `t3.json` are re-hashed and compared with the key, so a key that does not match the commit fails the build.
 - **Registry:** the host keeps a small key-to-snapshot-id registry in its config directory. **Atomic swap:** a rebuild writes the new snapshot first and updates the registry only when it is ready; the old snapshot is deleted afterwards (T6). A session never sees a half-built snapshot.
-- **Session start:** create a Box from S2 with `sessionSecrets`, `git fetch origin`, then `git checkout -B <branch> origin/<branch>` (or a detached `git checkout <sha>` when the thread pins a commit). This survives force-pushes and moved branches. A deleted branch fails the fetch/checkout and is reported as "branch gone". Setup clones are full (not shallow) so fetch works; submodules follow the repo's `t3.json` worktree settings; LFS objects are pulled during setup so the snapshot carries them.
-- **Lockfile compare:** after checkout, hash the lockfiles and compare with the snapshot key. On mismatch the session runs install and the setup script in its own Box (slow path) and the snapshot is marked stale for T6 to refresh.
-- **Fallback:** a missing, expired or provider-deleted snapshot takes the full setup path again; session start never depends on a snapshot existing.
+- **Session start:** create a Box from S2 via `fromSnapshot(id, { secrets: sessionSecrets })`, `git fetch origin`, then `git checkout -B <branch> origin/<branch>` (or a detached `git checkout --detach <40-hex sha>` when the thread pins a commit), all through the pinned credential helper. This survives force-pushes and moved branches. A deleted branch fails the fetch/checkout and is reported as "branch gone". Setup clones are full (not shallow) so fetch works; submodules follow the repo's `t3.json` worktree settings; LFS objects are pulled during setup so the snapshot carries them.
+- **Key compare:** after checkout, re-hash the lockfiles and `t3.json` and compare with the snapshot key, and list tracked lockfiles so a lockfile newly added on the branch counts as a mismatch. On mismatch the session runs install and the setup scripts from the CHECKED-OUT `t3.json` in its own Box (slow path) and the snapshot is marked stale for T6 to refresh. The slow path runs the repo's own scripts with the session's secrets present in the Box: same trust as running them locally on the host.
+- **Fallback:** a registry entry the provider no longer holds is dropped and rebuilt through the full setup; a restore failure retries once with a fresh build. Session start never depends on a snapshot existing.
 - Refresh, expiry and deletion of stale snapshots are T6, not T5.
 
 ## Seam changes (SandboxProvider.ts)
@@ -36,10 +36,10 @@ The crate server is installed in the build Box but never started there or in the
 - The test provider's seam-level snapshot copies the box's files into a named slot and seeds new Boxes from a copy. Every service test stays in-process.
 
 ## PRs
-1. Seam + test provider: `snapshot` and `fromSnapshot`, unit tests.
-2. `EnvironmentSetup` service (host): the two-Box pipeline, stop/clean/scan, registry with atomic swap. Tested against the test provider with a fake repo.
-3. Session start from a snapshot: fetch + checkout, lockfile compare with slow path, registry fallback, timing returned so the UI can show it. Measured once against a real Upstash Box (cold start from snapshot versus from scratch, snapshot size and cost).
-4. Snapshot-scan test on a real Upstash Box, small Box, manual run.
+1. Seam + test provider: `snapshot` and `fromSnapshot`, unit tests. (Merged, PR #10.)
+2. `EnvironmentSetup` service (host): the two-Box pipeline, stop/clean/scan, registry with atomic swap. Tested against the test provider with a fake repo, plus real execution of the helper and scan scripts in temp dirs. (Merged, PR #11.)
+3. Session start from a snapshot: fetch + checkout, key compare with slow path, dead-snapshot fallback, timing returned so the UI can show it. Measured once against a real Upstash Box (cold start from snapshot versus from scratch, snapshot size and cost). (PR #12.)
+4. Snapshot-scan test on a real Upstash Box, small Box, manual run (exists as `CRATE_UPSTASH_E2E=1`-gated test; run before T5 is called done).
 
 ## Blocker
 Whether Upstash itself persists SDK secrets into a snapshot server-side is not verifiable from inside the Box. T5 is not done until PR 4's scan test passes on a real Box: a snapshot built with a dummy secret restores without the value anywhere in its filesystem. If it fails, sessions do not start from snapshots until this is resolved with Upstash.

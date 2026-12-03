@@ -4,19 +4,25 @@
  *
  * A session Box comes from the snapshot registered for the snapshot key, gets the session's
  * secrets as SDK secrets, fetches and checks out the session's branch (or a pinned commit),
- * and starts the crate server. No clone, no install, no setup script. When the lockfiles or
- * t3.json no longer match the snapshot key, install and the setup script run once in the
- * session Box (slow path) and the snapshot is reported stale for T6 to refresh. When the
- * registry has no entry, the caller's full setup runs first: session start never depends on
- * a snapshot existing.
+ * and starts the crate server. No clone, no install, no setup script. When the checkout no
+ * longer matches the snapshot key (lockfiles or t3.json changed, or the branch added a
+ * lockfile), install and the setup script from the CHECKED-OUT t3.json run once in the
+ * session Box (slow path, with the session's secrets present: the repo's own scripts, same
+ * trust as running them locally) and the snapshot is reported stale for T6 to refresh.
  *
- * Git operations follow the same rules as EnvironmentSetup: the token reaches git only
- * through a pinned credential helper (never in the URL, .git/config or argv), every
- * interpolation is single-quoted, and unsafe input is rejected before any Box is created.
+ * Fallbacks: a registry entry the provider no longer holds is dropped and rebuilt through
+ * the caller's full setup; a fromSnapshot failure retries once with a fresh build. Session
+ * start never depends on a snapshot existing.
+ *
+ * Injection safety: the token reaches git only through a pinned credential helper (never in
+ * the URL, .git/config or argv), every shell interpolation is single-quoted, and branch,
+ * commit, workdir and secret names are validated before any Box is created. Rejected input
+ * is never echoed.
  */
 import { createHash } from "node:crypto";
 
 import { startServerInBox, type BoxEnvironment } from "./BoxEnvironment.ts";
+import { PROVIDER_ENV, REPO_TOKEN_ENV } from "./CredentialStore.ts";
 import { CREDENTIAL_HELPER_SCRIPT, computeSetupKey } from "./EnvironmentSetup.ts";
 import type { CrateBox, CrateSandboxProvider } from "./SandboxProvider.ts";
 import type { SnapshotKeyParts, SnapshotRegistry } from "./SnapshotRegistry.ts";
@@ -25,6 +31,15 @@ const HELPER_PATH = "/tmp/crate-git-credential.sh";
 const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 const SHA_40 = /^[0-9a-f]{40}$/;
 const WORKDIR_SAFE = /^\/[A-Za-z0-9_./-]+$/;
+const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
+/** Lockfiles that drive install; a branch that adds one needs the slow path. */
+const LOCKFILE_NAME =
+  /(^|\/)(pnpm-lock\.yaml|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|bun\.lockb?|Cargo\.lock|Gemfile\.lock|poetry\.lock|composer\.lock|go\.sum)$/;
+/** Secret names a session may carry: the provider API keys plus the repo token (T4). */
+const ALLOWED_SECRET_NAMES: ReadonlySet<string> = new Set([
+  ...Object.values(PROVIDER_ENV),
+  REPO_TOKEN_ENV,
+]);
 
 /** Single-quote a value for sh. Inputs are allowlisted first; this is the second wall. */
 const sh = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -34,18 +49,24 @@ export interface SessionStartInput {
   readonly registry: SnapshotRegistry;
   readonly keyParts: SnapshotKeyParts;
   /**
-   * Build the snapshot when the registry has none (usually a closure over setupEnvironment).
-   * Not called when the registry has an entry.
+   * Build the snapshot when the registry has none or the provider lost it (usually a closure
+   * over setupEnvironment). Called again when fromSnapshot fails on a dead snapshot.
    */
   readonly buildSnapshot: () => Promise<{ snapshotId: string }>;
-  /** Session secrets from CredentialStore.sessionSecrets (provider key, repo token). */
+  /**
+   * Session secrets from CredentialStore.sessionSecrets (provider key, repo token). Names are
+   * validated against the T4 allowlist before any Box is created.
+   */
   readonly secrets: Record<string, string>;
-  /** Branch the session works on; checked out after the fetch. */
+  /** Branch the session works on; must match the snapshot key's branch. */
   readonly branch: string;
   /** When set, the session pins this 40-hex commit and gets a detached checkout. */
   readonly commitSha?: string;
   readonly serverCommand: string;
-  /** The project's t3.json setup script, for the slow path. */
+  /**
+   * The project's setup script string, used only for the registry key (computeSetupKey). The
+   * slow path runs the scripts from the t3.json actually checked out, never this string.
+   */
   readonly setupScript?: string;
   readonly readyTimeoutMs?: number;
 }
@@ -62,18 +83,19 @@ export interface SessionStartTimings {
 export interface SessionStartResult {
   readonly environment: BoxEnvironment;
   readonly snapshotId: string;
-  /** True when the registry had no entry and buildSnapshot ran. */
+  /** True when buildSnapshot ran (no entry, dead snapshot, or failed restore). */
   readonly builtSnapshot: boolean;
   /** True when the checkout no longer matches the snapshot key; T6 should refresh. */
   readonly stale: boolean;
   readonly timings: SessionStartTimings;
 }
 
-async function mustRun(box: CrateBox, command: string, what: string): Promise<void> {
+async function mustRun(box: CrateBox, command: string, what: string): Promise<string> {
   const result = await box.run(command);
   if (!result.ok) {
     throw new Error(`${what} failed: ${result.stderr || result.stdout}`.slice(0, 500));
   }
+  return result.stdout;
 }
 
 const sha256 = (contents: string) => createHash("sha256").update(contents).digest("hex");
@@ -105,27 +127,107 @@ async function keyFilesMatch(box: CrateBox, keyParts: SnapshotKeyParts): Promise
   return true;
 }
 
-export async function startSession(input: SessionStartInput): Promise<SessionStartResult> {
-  // Validate everything that reaches a shell before any Box exists. Never echo the value.
-  if (!BRANCH_NAME.test(input.branch)) {
-    throw new Error("branch may only contain letters, digits, dots, dashes, slashes and underscores");
+/** Lockfiles tracked on the checked-out branch that the snapshot key does not know about. */
+async function unknownLockfiles(box: CrateBox, keyParts: SnapshotKeyParts): Promise<boolean> {
+  const stdout = await mustRun(
+    box,
+    `git -C ${sh(keyParts.workdir)} ls-files`,
+    "lockfile listing",
+  );
+  const known = new Set(Object.keys(keyParts.lockfileHashes));
+  return stdout
+    .split("\n")
+    .some((path) => LOCKFILE_NAME.test(path) && !known.has(path));
+}
+
+/** Setup script commands from the t3.json just checked out (runOnWorktreeCreate). */
+async function checkedOutSetupScripts(box: CrateBox, workdir: string): Promise<string[]> {
+  let raw: string;
+  try {
+    raw = await box.readFile(`${workdir}/t3.json`);
+  } catch {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || !Array.isArray((parsed as { scripts?: unknown }).scripts)) {
+      return [];
+    }
+    return (parsed as { scripts: unknown[] })
+      .scripts.filter(
+        (script): script is { command: string; runOnWorktreeCreate: true } =>
+          typeof script === "object" &&
+          script !== null &&
+          (script as { runOnWorktreeCreate?: unknown }).runOnWorktreeCreate === true &&
+          typeof (script as { command?: unknown }).command === "string",
+      )
+      .map((script) => script.command);
+  } catch {
+    return [];
+  }
+}
+
+/** Validate everything that reaches a shell before any Box exists. Never echo the value. */
+function assertSafeSessionInput(input: SessionStartInput): void {
+  if (
+    !BRANCH_NAME.test(input.branch) ||
+    input.branch.includes("..") ||
+    input.branch.includes("//") ||
+    input.branch.endsWith(".lock")
+  ) {
+    throw new Error("branch must be a plain git branch name");
+  }
+  if (input.branch !== input.keyParts.branch) {
+    throw new Error("the session branch must match the snapshot key's branch");
   }
   if (input.commitSha !== undefined && !SHA_40.test(input.commitSha)) {
     throw new Error("commitSha must be a full 40-hex SHA");
   }
-  if (!WORKDIR_SAFE.test(input.keyParts.workdir)) {
-    throw new Error("workdir may only contain letters, digits, dots, dashes, slashes and underscores");
+  if (!WORKDIR_SAFE.test(input.keyParts.workdir) || input.keyParts.workdir.includes("..")) {
+    throw new Error("workdir must be an absolute path of safe characters");
   }
+  for (const name of Object.keys(input.secrets)) {
+    if (!ENV_NAME.test(name) || !ALLOWED_SECRET_NAMES.has(name)) {
+      throw new Error("session secrets may only hold a provider key and the repo token");
+    }
+  }
+}
+
+export async function startSession(input: SessionStartInput): Promise<SessionStartResult> {
+  assertSafeSessionInput(input);
 
   const startedAt = Date.now();
   const workdir = input.keyParts.workdir;
   const key = computeSetupKey(input.keyParts, input.setupScript);
+
+  // Resolve the snapshot: a registry entry counts only while the provider still holds it;
+  // a restore failure rebuilds once through the caller's full setup.
+  let builtSnapshot = false;
+  const build = async (): Promise<string> => {
+    builtSnapshot = true;
+    return (await input.buildSnapshot()).snapshotId;
+  };
+  let snapshotId: string;
   const entry = await input.registry.get(key);
-  const snapshotId = entry?.snapshotId ?? (await input.buildSnapshot()).snapshotId;
-  const builtSnapshot = !entry;
+  if (entry && (await input.provider.hasSnapshot(entry.snapshotId))) {
+    snapshotId = entry.snapshotId;
+  } else {
+    if (entry) {
+      await input.registry.remove(key);
+    }
+    snapshotId = await build();
+  }
 
   const boxAt = Date.now();
-  const box = await input.provider.fromSnapshot(snapshotId, { secrets: input.secrets });
+  let box: CrateBox;
+  try {
+    box = await input.provider.fromSnapshot(snapshotId, { secrets: input.secrets });
+  } catch {
+    // The provider lost the snapshot between probe and create: rebuild once, then give up.
+    await input.registry.remove(key).catch(() => undefined);
+    snapshotId = await build();
+    box = await input.provider.fromSnapshot(snapshotId, { secrets: input.secrets });
+  }
   const boxCreateMs = Date.now() - boxAt;
 
   // The token reaches git only through this helper, pinned to github.com; the helper file
@@ -161,14 +263,16 @@ export async function startSession(input: SessionStartInput): Promise<SessionSta
     const fetchCheckoutMs = Date.now() - fetchAt;
 
     let slowPathMs: number | undefined;
-    const stale = !(await keyFilesMatch(box, input.keyParts));
+    const stale = !(await keyFilesMatch(box, input.keyParts)) || (await unknownLockfiles(box, input.keyParts));
     if (stale) {
       const slowAt = Date.now();
       for (const command of input.keyParts.install) {
         await mustRun(box, `cd ${sh(workdir)} && ${command}`, "install");
       }
-      if (input.setupScript) {
-        await mustRun(box, `cd ${sh(workdir)} && ${input.setupScript}`, "setup script");
+      // The setup scripts come from the t3.json just checked out, not the caller's string:
+      // the branch is what runs, with the session's secrets present (same trust as local).
+      for (const command of await checkedOutSetupScripts(box, workdir)) {
+        await mustRun(box, `cd ${sh(workdir)} && ${command}`, "setup script");
       }
       slowPathMs = Date.now() - slowAt;
     }

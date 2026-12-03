@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
+import { computeSetupKey } from "./EnvironmentSetup.ts";
 import type { CrateBox, CrateSandboxProvider } from "./SandboxProvider.ts";
 import { startSession, type SessionStartInput } from "./SessionStart.ts";
-import { computeSetupKey } from "./EnvironmentSetup.ts";
 import { SnapshotRegistry, type SnapshotKeyParts } from "./SnapshotRegistry.ts";
 
 const dirs: string[] = [];
@@ -23,7 +23,12 @@ afterAll(async () => {
 const TOKEN = "ghp_secret_token_value_123";
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const LOCK_CONTENTS = "lockfile-contents-v1";
-const T3JSON_CONTENTS = '{"setup":"pnpm setup:project"}';
+const T3JSON_CONTENTS = JSON.stringify({
+  scripts: [
+    { name: "Dev", command: "vp run dev" },
+    { name: "Setup Worktree", command: "pnpm setup:project", runOnWorktreeCreate: true },
+  ],
+});
 
 const keyParts: SnapshotKeyParts = {
   provider: "fake",
@@ -39,10 +44,19 @@ const keyParts: SnapshotKeyParts = {
   workdir: "/workspace/repo",
 };
 
-function recordingProvider(opts: { lockContents?: string; failStart?: boolean } = {}) {
+function recordingProvider(
+  opts: {
+    lockContents?: string;
+    t3JsonContents?: string;
+    extraLockfile?: boolean;
+    failStart?: boolean;
+    hasSnapshots?: boolean;
+    failFirstRestore?: boolean;
+  } = {},
+) {
   const log: string[] = [];
   const files: Array<{ path: string; contents: string }> = [];
-  const state = { destroyed: 0, started: 0 };
+  const state = { destroyed: 0, started: 0, restores: 0 };
   const makeBox = (): CrateBox => ({
     start: async (command, _options) => {
       state.started++;
@@ -61,6 +75,10 @@ function recordingProvider(opts: { lockContents?: string; failStart?: boolean } 
     preview: async () => ({ url: "https://preview.example", headers: { authorization: "Bearer x" } }),
     run: async (command) => {
       log.push(`run:${command}`);
+      if (command.includes("ls-files")) {
+        const extra = opts.extraLockfile ? "packages/new/package-lock.json\n" : "";
+        return { ok: true, stdout: `pnpm-lock.yaml\nsrc/index.ts\n${extra}`, stderr: "" };
+      }
       return { ok: true, stdout: "", stderr: "" };
     },
     writeFile: async (path, contents) => {
@@ -72,7 +90,7 @@ function recordingProvider(opts: { lockContents?: string; failStart?: boolean } 
         return opts.lockContents ?? LOCK_CONTENTS;
       }
       if (path.endsWith("t3.json")) {
-        return T3JSON_CONTENTS;
+        return opts.t3JsonContents ?? T3JSON_CONTENTS;
       }
       throw new Error(`no such file: ${path}`);
     },
@@ -86,14 +104,23 @@ function recordingProvider(opts: { lockContents?: string; failStart?: boolean } 
     name: "fake",
     create: async () => makeBox(),
     fromSnapshot: async (id, options) => {
+      state.restores++;
       log.push(`fromSnapshot:${id}:${JSON.stringify(options ?? null)}`);
+      if (opts.failFirstRestore && state.restores === 1) {
+        throw new Error("snapshot not found");
+      }
       return makeBox();
     },
-    hasSnapshot: async () => true,
+    hasSnapshot: async () => {
+      log.push("hasSnapshot");
+      return opts.hasSnapshots ?? true;
+    },
     deleteSnapshot: async () => undefined,
   };
   return { provider, log, files, state };
 }
+
+const SETUP_SCRIPT = "pnpm setup:project";
 
 function inputFor(
   provider: CrateSandboxProvider,
@@ -112,8 +139,6 @@ function inputFor(
     ...overrides,
   };
 }
-
-const SETUP_SCRIPT = "pnpm setup:project";
 
 async function registered(registry: SnapshotRegistry): Promise<void> {
   await registry.set(computeSetupKey(keyParts, SETUP_SCRIPT), { snapshotId: "snap-1", createdAt: 1 });
@@ -137,7 +162,7 @@ describe("startSession", () => {
     expect(result.snapshotId).toBe("snap-1");
     expect(result.builtSnapshot).toBe(false);
     expect(result.stale).toBe(false);
-    expect(log[0]).toContain("fromSnapshot:snap-1:");
+    expect(log.some((line) => line.includes("fromSnapshot:snap-1:"))).toBe(true);
     expect(state.started).toBe(1);
     expect(result.environment.preview.url).toBe("https://preview.example");
     // Fast path: no install, no setup script.
@@ -153,7 +178,38 @@ describe("startSession", () => {
     const result = await startSession(inputFor(provider, registry));
     expect(result.builtSnapshot).toBe(true);
     expect(result.snapshotId).toBe("built-snap");
-    expect(log[0]).toContain("fromSnapshot:built-snap:");
+    expect(log.some((line) => line.includes("fromSnapshot:built-snap:"))).toBe(true);
+  });
+
+  it("drops a registry entry the provider no longer holds and rebuilds", async () => {
+    const { provider, log } = recordingProvider({ hasSnapshots: false });
+    const registry = await registryIn();
+    await registered(registry);
+    let built = 0;
+    const result = await startSession(
+      inputFor(provider, registry, {
+        buildSnapshot: async () => {
+          built++;
+          return { snapshotId: "built-snap" };
+        },
+      }),
+    );
+    expect(built).toBe(1);
+    expect(result.builtSnapshot).toBe(true);
+    expect(result.snapshotId).toBe("built-snap");
+    expect(await registry.get(computeSetupKey(keyParts, SETUP_SCRIPT))).toBeUndefined();
+    expect(log.some((line) => line.includes("fromSnapshot:snap-1"))).toBe(false);
+  });
+
+  it("rebuilds once and retries when the restore fails on a dead snapshot", async () => {
+    const { provider, state } = recordingProvider({ failFirstRestore: true });
+    const registry = await registryIn();
+    await registered(registry);
+    const result = await startSession(inputFor(provider, registry));
+    expect(state.restores).toBe(2);
+    expect(result.builtSnapshot).toBe(true);
+    expect(result.snapshotId).toBe("built-snap");
+    expect(result.environment.preview.url).toBe("https://preview.example");
   });
 
   it("hands the session secrets to fromSnapshot as SDK secrets", async () => {
@@ -161,7 +217,7 @@ describe("startSession", () => {
     const registry = await registryIn();
     await registered(registry);
     await startSession(inputFor(provider, registry));
-    const create = log[0];
+    const create = log.find((line) => line.startsWith("fromSnapshot:"));
     expect(create).toContain(TOKEN);
     expect(create).toContain("sk-test-secret-value-123");
   });
@@ -210,21 +266,34 @@ describe("startSession", () => {
   it("rejects unsafe input before any box is created, without echoing it", async () => {
     const { provider, log } = recordingProvider();
     const registry = await registryIn();
-    await expect(
-      startSession(inputFor(provider, registry, { branch: "main; rm -rf /" })),
-    ).rejects.toThrow(/branch/);
-    await expect(
-      startSession(inputFor(provider, registry, { commitSha: "abc123" })),
-    ).rejects.toThrow(/40-hex/);
-    await expect(
-      startSession(
-        inputFor(provider, registry, { keyParts: { ...keyParts, workdir: "/tmp/$(id)" } }),
-      ),
-    ).rejects.toThrow(/workdir/);
+    const rejects = async (input: SessionStartInput, pattern: RegExp) =>
+      expect(startSession(input)).rejects.toThrow(pattern);
+    await rejects(inputFor(provider, registry, { branch: "main; rm -rf /" }), /branch/);
+    await rejects(inputFor(provider, registry, { branch: "main..evil" }), /branch/);
+    await rejects(inputFor(provider, registry, { branch: "main//evil" }), /branch/);
+    await rejects(inputFor(provider, registry, { branch: "main.lock" }), /branch/);
+    await rejects(inputFor(provider, registry, { branch: "feature" }), /match/);
+    await rejects(inputFor(provider, registry, { commitSha: "abc123" }), /40-hex/);
+    await rejects(
+      inputFor(provider, registry, { keyParts: { ...keyParts, workdir: "/opt/../etc" } }),
+      /workdir/,
+    );
+    await rejects(
+      inputFor(provider, registry, { keyParts: { ...keyParts, workdir: "/tmp/$(id)" } }),
+      /workdir/,
+    );
+    await rejects(
+      inputFor(provider, registry, { secrets: { AWS_SECRET_ACCESS_KEY: "x" } }),
+      /secrets/,
+    );
+    await rejects(
+      inputFor(provider, registry, { secrets: { lowercase: "x" } }),
+      /secrets/,
+    );
     expect(log).toEqual([]);
   });
 
-  it("runs install and the setup script once when lockfiles drifted, and reports stale", async () => {
+  it("runs install and the checked-out t3.json setup script once when lockfiles drifted", async () => {
     const { provider, log } = recordingProvider({ lockContents: "lockfile-contents-v2" });
     const registry = await registryIn();
     await registered(registry);
@@ -233,6 +302,30 @@ describe("startSession", () => {
     expect(result.timings.slowPathMs).toBeDefined();
     expect(log.some((line) => line.includes("pnpm install --frozen-lockfile"))).toBe(true);
     expect(log.some((line) => line.includes("pnpm setup:project"))).toBe(true);
+  });
+
+  it("runs the setup script from the branch's own t3.json, not the caller's string", async () => {
+    const t3 = JSON.stringify({
+      scripts: [{ name: "Setup", command: "make setup-from-branch", runOnWorktreeCreate: true }],
+    });
+    const { provider, log } = recordingProvider({
+      lockContents: "lockfile-contents-v2",
+      t3JsonContents: t3,
+    });
+    const registry = await registryIn();
+    await registered(registry);
+    await startSession(inputFor(provider, registry));
+    expect(log.some((line) => line.includes("make setup-from-branch"))).toBe(true);
+    expect(log.some((line) => line.includes("pnpm setup:project"))).toBe(false);
+  });
+
+  it("treats a lockfile added on the branch as stale", async () => {
+    const { provider, log } = recordingProvider({ extraLockfile: true });
+    const registry = await registryIn();
+    await registered(registry);
+    const result = await startSession(inputFor(provider, registry));
+    expect(result.stale).toBe(true);
+    expect(log.some((line) => line.includes("pnpm install --frozen-lockfile"))).toBe(true);
   });
 
   it("treats a changed t3.json as stale too", async () => {

@@ -22,7 +22,7 @@ Status: storage and session injection module done (design/T4-credentials.md). Op
 ## T5. Environment snapshot
 "Set up repo" clones, installs, runs the `t3.json` setup script, snapshots. Sessions start from the snapshot.
 Blocked by: T3. Done when: second session on the same repo starts without clone or install, and timing is shown.
-Status: design proposed (design/T5-snapshot.md).
+Status: PRs 1-2 merged (seam, EnvironmentSetup); PR 3 (SessionStart) in review (design/T5-snapshot.md). Open: real-Box scan test, wiring into session creation.
 
 ## T6. Snapshot refresh and Box lifetime
 Snapshot key (repo, branch, lockfile hash). Rebuild on key change or manual refresh. Delete stale snapshots per provider expiry. Idle auto-stop (30 min default, configurable), running-Box list with stop button.
@@ -84,6 +84,10 @@ From the T16 review. Must land with or before the host mount:
 - Enforce that GatewayBox.headers cannot use `authorization` or cookie names (reject at registration).
 - Decide same-origin isolation (subdomain per box vs one origin), see design/T3-gateway.md.
 Blocked by: T16 (merged).
+
+## T22. Server git auth wiring in the session Box
+Session start writes the github.com-pinned credential helper in the session Box for its own fetch/checkout, but the crate server's later fetch/push child processes do not inherit the `-c credential.helper=` flags (they are per-invocation, not persistent). Wire the server's git invocations to the same helper and flags.
+Blocked by: T5.
 
 ## T21. Flaky upstream tests (low priority)
 Two upstream tests failed once each under CI runner load and passed on re-run: ThreadLaunchService.test "cancels task folder setup with side chat without a run" and AcpAdapterV2.test "fails the turn on an ACP v2 idle error with details, settles its open tool, and accepts the next prompt". Add a retry (vitest `retry: 2`) for those files or quarantine them. Do not change behavior.
