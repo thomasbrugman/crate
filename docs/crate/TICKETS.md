@@ -83,6 +83,7 @@ From the T16 review. Must land with or before the host mount:
 - Origin must equal Host breaks behind a reverse proxy that rewrites Host. Make the allowed origin configurable (explicit host origin from config).
 - Enforce that GatewayBox.headers cannot use `authorization` or cookie names (reject at registration).
 - Decide same-origin isolation (subdomain per box vs one origin), see design/T3-gateway.md.
+Status: first three items done in BoxGateway.ts (unsafe-method CSRF check, `allowedOrigins` option, credential-header rejection). Same-origin isolation stays an owner decision; the default is one origin (option b in design/T3-gateway.md).
 Blocked by: T16 (merged).
 
 ## T22. Server git auth wiring in the session Box

@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { WebSocket, WebSocketServer } from "ws";
 import {
+  assertSafeGatewayBoxHeaders,
   buildUpstreamUrl,
   makeBoxGateway,
   parseGatewayPath,
@@ -92,7 +93,14 @@ async function startFakeBox(options: FakeBoxOptions = {}) {
           res.writeHead(302, { location: `http://127.0.0.1:${state.port}/inside?q=1` }).end();
           return;
         case "/leaky":
-          res.writeHead(200, { ...leak, "service-worker-allowed": "/", "clear-site-data": '"cookies"', refresh: "0; url=http://evil.example" }).end("ok");
+          res
+            .writeHead(200, {
+              ...leak,
+              "service-worker-allowed": "/",
+              "clear-site-data": '"cookies"',
+              refresh: "0; url=http://evil.example",
+            })
+            .end("ok");
           return;
         case "/stream":
           res.writeHead(200, { "content-type": "text/plain" });
@@ -100,7 +108,9 @@ async function startFakeBox(options: FakeBoxOptions = {}) {
           setTimeout(() => res.end("second"), options.streamDelayMs ?? 0);
           return;
         default:
-          res.writeHead(200, { "content-type": "text/plain" }).end(`hello ${req.method} ${req.url}`);
+          res
+            .writeHead(200, { "content-type": "text/plain" })
+            .end(`hello ${req.method} ${req.url}`);
       }
     });
   });
@@ -128,7 +138,12 @@ async function startFakeBox(options: FakeBoxOptions = {}) {
 }
 
 type Overrides = Partial<BoxGatewayOptions> & {
-  previewDelayMs?: number; authorized?: boolean; known?: boolean; previews?: { count: number }; boxHeaders?: Record<string, string> };
+  previewDelayMs?: number;
+  authorized?: boolean;
+  known?: boolean;
+  previews?: { count: number };
+  boxHeaders?: Record<string, string>;
+};
 
 async function startGateway(boxPort: number, opts: Overrides = {}) {
   const previews = opts.previews ?? { count: 0 };
@@ -145,7 +160,10 @@ async function startGateway(boxPort: number, opts: Overrides = {}) {
             preview: async () => {
               previews.count += 1;
               if (opts.previewDelayMs) await sleep(opts.previewDelayMs);
-              return { url: `http://127.0.0.1:${boxPort}`, headers: { authorization: `Bearer ${TOKEN}` } };
+              return {
+                url: `http://127.0.0.1:${boxPort}`,
+                headers: { authorization: `Bearer ${TOKEN}` },
+              };
             },
           }
         : undefined,
@@ -154,6 +172,7 @@ async function startGateway(boxPort: number, opts: Overrides = {}) {
     ...(opts.maxPayloadBytes !== undefined ? { maxPayloadBytes: opts.maxPayloadBytes } : {}),
     ...(opts.highWaterBytes !== undefined ? { highWaterBytes: opts.highWaterBytes } : {}),
     ...(opts.isOriginAllowed ? { isOriginAllowed: opts.isOriginAllowed } : {}),
+    ...(opts.allowedOrigins ? { allowedOrigins: opts.allowedOrigins } : {}),
   });
   const server = Http.createServer(async (req, res) => {
     if (!(await gateway.handleHttp(req, res))) res.writeHead(404).end("outside");
@@ -177,11 +196,22 @@ const wsStatus = (url: string, headers: Record<string, string> = {}) =>
 
 describe("parseGatewayPath", () => {
   it("accepts clean paths and keeps the query", () => {
-    expect(parseGatewayPath("/box/abc/api/x?y=1", "/box/")).toEqual({ id: "abc", rest: "/api/x?y=1" });
+    expect(parseGatewayPath("/box/abc/api/x?y=1", "/box/")).toEqual({
+      id: "abc",
+      rest: "/api/x?y=1",
+    });
     expect(parseGatewayPath("/box/abc", "/box/")).toEqual({ id: "abc", rest: "/" });
   });
   it("rejects traversal, double slash, bad ids and backslashes", () => {
-    for (const url of ["/box/abc/../x", "/box/abc/%2e%2e/x", "/box/abc//evil.com", "/box/a b/x", "/box//x", "/box/abc/a\\b", "/box/abc/%zz"]) {
+    for (const url of [
+      "/box/abc/../x",
+      "/box/abc/%2e%2e/x",
+      "/box/abc//evil.com",
+      "/box/a b/x",
+      "/box//x",
+      "/box/abc/a\\b",
+      "/box/abc/%zz",
+    ]) {
       expect(parseGatewayPath(url, "/box/")).toBeUndefined();
     }
   });
@@ -189,7 +219,9 @@ describe("parseGatewayPath", () => {
 
 describe("buildUpstreamUrl", () => {
   it("stays on the base origin and path", () => {
-    expect(buildUpstreamUrl("https://box.example/p/", "/a?b=1")?.href).toBe("https://box.example/p/a?b=1");
+    expect(buildUpstreamUrl("https://box.example/p/", "/a?b=1")?.href).toBe(
+      "https://box.example/p/a?b=1",
+    );
     expect(buildUpstreamUrl("https://box.example", "@evil.com/x")).toBeUndefined();
   });
 });
@@ -203,7 +235,15 @@ describe("rewriteRedirect", () => {
     expect(rw("https://box.example/p")).toBe("/box/b1/");
   });
   it("refuses foreign hosts, lookalike hosts, other ports, other paths and protocol-relative targets", () => {
-    for (const loc of ["https://evil.example/x", "https://box.example.evil.com/p/x", "https://box.example:8443/p/x", "http://box.example/p/x", "//evil.example/p/x", "/other/x", "/p/../other"]) {
+    for (const loc of [
+      "https://evil.example/x",
+      "https://box.example.evil.com/p/x",
+      "https://box.example:8443/p/x",
+      "http://box.example/p/x",
+      "//evil.example/p/x",
+      "/other/x",
+      "/p/../other",
+    ]) {
       expect(rw(loc)).toBeUndefined();
     }
   });
@@ -224,7 +264,9 @@ describe("safeCloseCode", () => {
 describe("BoxGateway HTTP", () => {
   it("adds the bearer, strips client credentials and identity headers, and a direct call gets 401", async () => {
     const box = await startFakeBox();
-    const gw = await startGateway(box.port, { boxHeaders: { "x-crate-box-credential": "pairing-1" } });
+    const gw = await startGateway(box.port, {
+      boxHeaders: { "x-crate-box-credential": "pairing-1" },
+    });
     expect((await fetch(`http://127.0.0.1:${box.port}/x`)).status).toBe(401);
     const res = await fetch(`http://127.0.0.1:${gw.port}/box/box1/api/ping?a=1`, {
       headers: {
@@ -245,7 +287,16 @@ describe("BoxGateway HTTP", () => {
     const last = box.seen.at(-1)!;
     expect(last.authorization).toBe(`Bearer ${TOKEN}`);
     expect(last["x-crate-box-credential"]).toBe("pairing-1");
-    for (const name of ["cookie", "origin", "referer", "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"]) {
+    for (const name of [
+      "cookie",
+      "origin",
+      "referer",
+      "forwarded",
+      "x-forwarded-for",
+      "x-forwarded-host",
+      "x-forwarded-proto",
+      "x-real-ip",
+    ]) {
       expect(last[name]).toBeUndefined();
     }
     expect(last.host).toBe(`127.0.0.1:${box.port}`);
@@ -255,7 +306,11 @@ describe("BoxGateway HTTP", () => {
   it("forwards POST bodies", async () => {
     const box = await startFakeBox();
     const gw = await startGateway(box.port);
-    const res = await fetch(`http://127.0.0.1:${gw.port}/box/box1/submit`, { method: "POST", body: "payload-123", headers: { "content-type": "text/plain" } });
+    const res = await fetch(`http://127.0.0.1:${gw.port}/box/box1/submit`, {
+      method: "POST",
+      body: "payload-123",
+      headers: { "content-type": "text/plain" },
+    });
     expect(await res.text()).toBe("hello POST /submit");
     expect(box.bodies.at(-1)).toBe("payload-123");
   });
@@ -263,7 +318,10 @@ describe("BoxGateway HTTP", () => {
   it("rejects bodies over the cap", async () => {
     const box = await startFakeBox();
     const gw = await startGateway(box.port, { maxBodyBytes: 10 });
-    const res = await fetch(`http://127.0.0.1:${gw.port}/box/box1/submit`, { method: "POST", body: "x".repeat(100) });
+    const res = await fetch(`http://127.0.0.1:${gw.port}/box/box1/submit`, {
+      method: "POST",
+      body: "x".repeat(100),
+    });
     expect(res.status).toBe(413);
     expect(box.seen.length).toBe(0);
   });
@@ -317,17 +375,103 @@ describe("BoxGateway HTTP", () => {
   it("rewrites redirects into the gateway and refuses foreign ones", async () => {
     const box = await startFakeBox();
     const gw = await startGateway(box.port);
-    const get = (path: string) => fetch(`http://127.0.0.1:${gw.port}/box/box1${path}`, { redirect: "manual" });
+    const get = (path: string) =>
+      fetch(`http://127.0.0.1:${gw.port}/box/box1${path}`, { redirect: "manual" });
     const relative = await get("/redirect-relative");
     expect(relative.status).toBe(302);
     expect(relative.headers.get("location")).toBe("/box/box1/elsewhere");
     const sameAbsolute = await get("/redirect-absolute-same");
     expect(sameAbsolute.headers.get("location")).toBe("/box/box1/inside?q=1");
-    for (const path of ["/redirect-foreign", "/redirect-protocol-relative", "/redirect-lookalike"]) {
+    for (const path of [
+      "/redirect-foreign",
+      "/redirect-protocol-relative",
+      "/redirect-lookalike",
+    ]) {
       const res = await get(path);
       expect(res.status).toBe(502);
       expect(res.headers.get("location")).toBeNull();
     }
+  });
+});
+
+describe("BoxGateway CSRF and origin config", () => {
+  const post = (port: number, headers: Record<string, string>, method = "POST") =>
+    fetch(`http://127.0.0.1:${port}/box/box1/submit`, { method, body: "x", headers });
+
+  it("refuses unsafe methods from another site and lets same-origin and non-browser calls through", async () => {
+    const box = await startFakeBox();
+    const gw = await startGateway(box.port);
+    const before = box.seen.length;
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      expect((await post(gw.port, { "sec-fetch-site": "cross-site" }, method)).status).toBe(403);
+      expect((await post(gw.port, { "sec-fetch-site": "same-site" }, method)).status).toBe(403);
+      expect((await post(gw.port, { origin: "http://evil.example" }, method)).status).toBe(403);
+    }
+    expect(box.seen.length).toBe(before);
+    expect(
+      (
+        await post(gw.port, {
+          "sec-fetch-site": "same-origin",
+          origin: `http://127.0.0.1:${gw.port}`,
+        })
+      ).status,
+    ).toBe(200);
+    expect((await post(gw.port, { "sec-fetch-site": "none" })).status).toBe(200);
+    expect((await post(gw.port, {})).status).toBe(200);
+    // Safe methods are not CSRF-checked here.
+    expect(
+      (
+        await fetch(`http://127.0.0.1:${gw.port}/box/box1/x`, {
+          headers: { "sec-fetch-site": "cross-site" },
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  it("uses the configured host origin, so a proxy that rewrites Host still works", async () => {
+    const box = await startFakeBox();
+    const gw = await startGateway(box.port, { allowedOrigins: ["https://crate.example.com"] });
+    expect(
+      (
+        await post(gw.port, {
+          origin: "https://crate.example.com",
+          "sec-fetch-site": "same-origin",
+        })
+      ).status,
+    ).toBe(200);
+    expect((await post(gw.port, { origin: "https://crate.example.com.evil.example" })).status).toBe(
+      403,
+    );
+    expect((await post(gw.port, { origin: `http://127.0.0.1:${gw.port}` })).status).toBe(403);
+    const url = `ws://127.0.0.1:${gw.port}/box/box1/ws`;
+    expect(await wsStatus(url, { origin: "https://crate.example.com" })).toBe(101);
+    expect(await wsStatus(url, { origin: "https://evil.example" })).toBe(403);
+  });
+
+  it("rejects Box credential headers that use authorization or cookie names", async () => {
+    for (const name of [
+      "authorization",
+      "Authorization",
+      "cookie",
+      "Set-Cookie",
+      "proxy-authorization",
+      "host",
+      "content-length",
+      "upgrade",
+    ]) {
+      expect(() => assertSafeGatewayBoxHeaders({ [name]: "v" }), name).toThrow();
+    }
+    expect(() => assertSafeGatewayBoxHeaders({ "bad name": "v" })).toThrow();
+    expect(() => assertSafeGatewayBoxHeaders({ "x-ok": "a\r\nx: y" })).toThrow();
+    expect(() =>
+      assertSafeGatewayBoxHeaders({ "x-crate-box-credential": "pairing-1" }),
+    ).not.toThrow();
+    expect(() => assertSafeGatewayBoxHeaders(undefined)).not.toThrow();
+    const box = await startFakeBox();
+    const gw = await startGateway(box.port, { boxHeaders: { cookie: "a=b" } });
+    expect((await fetch(`http://127.0.0.1:${gw.port}/box/box1/x`)).status).toBe(502);
+    expect(await wsStatus(`ws://127.0.0.1:${gw.port}/box/box1/ws`)).toBe(502);
+    expect(box.seen.length).toBe(0);
   });
 });
 
