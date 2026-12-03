@@ -196,3 +196,23 @@ it.effect.each(["--registry=https://example.com", "../other", "other-package@lat
       expect(Result.isFailure(yield* service.get({ spec }).pipe(Effect.result))).toBe(true);
     }),
 );
+
+it.effect("the layer crate runs fails closed without any npm or registry call", () =>
+  Effect.gen(function* () {
+    const service = yield* NpmRelease.NpmRelease;
+    for (const spec of ["latest", "nightly", "0.1.5"]) {
+      const result = yield* service.get({ spec }).pipe(Effect.result);
+      expect(Result.isFailure(result)).toBe(true);
+      if (Result.isFailure(result)) expect(result.failure).toBeInstanceOf(ServerNpmReleaseError);
+    }
+  }).pipe(
+    Effect.provide(NpmRelease.layer),
+    // Any attempt to spawn npm or reach the registry would fail the test loudly.
+    Effect.provideService(
+      ProcessRunner.ProcessRunner,
+      ProcessRunner.ProcessRunner.of({
+        run: () => Effect.die("npm must not be spawned"),
+      } as unknown as ProcessRunner.ProcessRunner["Service"]),
+    ),
+  ),
+);

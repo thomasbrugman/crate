@@ -500,7 +500,7 @@ describe("crate pair", () => {
           if (Exit.isFailure(exit)) {
             assert.include(
               String(Cause.squash(exit.cause)),
-              `t3@0.0.45 pair --base-dir ${baseDir}`,
+              `crate pair --base-dir ${baseDir}`,
             );
           }
         }),

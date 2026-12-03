@@ -127,6 +127,20 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
   });
 });
 
-export const layer = Layer.effect(NpmRelease, make()).pipe(
+/** The live registry lookup. crate does not serve it: see `layer`. */
+export const liveLayer = Layer.effect(NpmRelease, make()).pipe(
   Layer.provide([ProcessRunner.layer, FetchHttpClient.layer]),
 );
+
+/**
+ * crate's layer: fails closed. The npm `t3` package is upstream's, so no registry or npm call is
+ * ever made (the environment also reports npmReleaseLookup false).
+ */
+export const layer = Layer.succeed(NpmRelease, {
+  get: () =>
+    Effect.fail(
+      new ServerNpmReleaseError({
+        reason: "Release lookups on the npm registry are disabled in crate.",
+      }),
+    ),
+});
