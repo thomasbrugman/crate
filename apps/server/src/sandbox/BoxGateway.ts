@@ -239,6 +239,7 @@ export function makeBoxGateway(options: BoxGatewayOptions): BoxGateway {
         if (value === undefined || HOP_BY_HOP.has(name) || RESPONSE_DROP.has(name) || name.startsWith("access-control-")) continue;
         headers[name] = value;
       }
+      headers["x-content-type-options"] = "nosniff";
       const location = reply.headers.location;
       if (location !== undefined) {
         const rewritten = rewriteRedirect(location, upstream, preview.url, prefix, parsed.id);
