@@ -1,9 +1,10 @@
+// @effect-diagnostics globalFetch:off processEnv:off
 /**
  * Crate's seam over cloud sandboxes (ticket T2). Everything else in crate talks to
  * `CrateSandboxProvider`, never to opencoredev/sandbox-sdk directly, so providers can be swapped
  * and tests can use the in-memory provider.
  */
-import { createSandbox } from "@opencoredev/sandbox-sdk";
+import { connectSandbox, createSandbox } from "@opencoredev/sandbox-sdk";
 import { memory } from "@opencoredev/sandbox-sdk/memory";
 
 export interface CrateRunResult {
@@ -35,6 +36,11 @@ export interface CratePreview {
 }
 
 export interface CrateBox {
+  /**
+   * The provider's box id (T6): BoxLifecycle records it so a restarted server can reconnect
+   * to, or destroy, exactly the Boxes it created. Optional so minimal test fakes need not set it.
+   */
+  readonly id?: string;
   /** Start a long-running process and optionally wait for a port. */
   start(command: string, options?: CrateStartOptions): Promise<CrateProcess>;
   /** A reachable URL for a port inside the box. */
@@ -103,6 +109,16 @@ export interface CrateSandboxProvider {
   hasSnapshot(id: string): Promise<boolean>;
   /** Delete a snapshot. Unknown ids are ignored. */
   deleteSnapshot(id: string): Promise<void>;
+  /**
+   * Reattach to a box by its recorded id (T6 reconcile). Rejects when the provider no longer
+   * has it. Pass the original secrets so they stay redacted in output.
+   */
+  connect?(id: string, options?: CrateCreateOptions): Promise<CrateBox>;
+  /**
+   * Every snapshot id on the account (T6 auto-pause sweep). READ-ONLY: callers must only ever
+   * delete ids they journaled from a before/after diff, never the whole list.
+   */
+  listSnapshotIds?(): Promise<string[]>;
 }
 
 type SdkBox = Awaited<ReturnType<typeof createSandbox>>;
@@ -147,6 +163,9 @@ export function wrapBox(
     paused = false;
   };
   return {
+    ...((box as unknown as { id?: string }).id !== undefined
+      ? { id: (box as unknown as { id: string }).id }
+      : {}),
     get paused() {
       return paused;
     },
@@ -240,6 +259,7 @@ export function wrapBox(
  */
 export function makeMemoryProvider(): CrateSandboxProvider {
   const snapshots = new Map<string, Map<string, Uint8Array>>();
+  const liveBoxes = new Map<string, CrateBox>();
   let nextSnapshot = 1;
 
   const createBox = async (
@@ -275,7 +295,7 @@ export function makeMemoryProvider(): CrateSandboxProvider {
       await walk("/").catch(() => undefined);
       return files;
     };
-    return wrapBox(
+    const wrapped = wrapBox(
       sdkBox,
       async (name) => {
         const id = `memory-snapshot-${nextSnapshot++}-${name}`;
@@ -294,6 +314,16 @@ export function makeMemoryProvider(): CrateSandboxProvider {
         },
       },
     );
+    if (wrapped.id) {
+      const boxId = wrapped.id;
+      liveBoxes.set(boxId, wrapped);
+      const destroy = wrapped.destroy.bind(wrapped);
+      wrapped.destroy = async () => {
+        liveBoxes.delete(boxId);
+        await destroy();
+      };
+    }
+    return wrapped;
   };
 
   return {
@@ -310,6 +340,14 @@ export function makeMemoryProvider(): CrateSandboxProvider {
     deleteSnapshot: async (id) => {
       snapshots.delete(id);
     },
+    connect: async (id) => {
+      const box = liveBoxes.get(id);
+      if (!box) {
+        throw new Error(`box not found: ${id}`);
+      }
+      return box;
+    },
+    listSnapshotIds: async () => [...snapshots.keys()],
   };
 }
 
@@ -329,6 +367,24 @@ export function makeUpstashProvider(): CrateSandboxProvider {
   };
   return {
     name: "upstash",
+    connect: async (id, options) => {
+      const { upstash } = await import("@opencoredev/sandbox-sdk/upstash");
+      const sdkBox = await connectSandbox(upstash(), id, {
+        ...(options?.secrets ? { secrets: options.secrets } : {}),
+      });
+      // A reconnected box is treated as secret-carrying: it can never be snapshotted.
+      return wrapBox(sdkBox, async (_name) => (await sdkBox.snapshot()).id, { hasSecrets: true });
+    },
+    listSnapshotIds: async () => {
+      const response = await fetch("https://us-east-1.box.upstash.com/v2/box/snapshots", {
+        headers: { Authorization: `Bearer ${process.env.UPSTASH_BOX_API_KEY ?? ""}` },
+      });
+      if (!response.ok) {
+        throw new Error(`listing snapshots failed: HTTP ${response.status}`);
+      }
+      const data = (await response.json()) as { snapshots?: Array<{ id: string }> | null };
+      return (data.snapshots ?? []).map((entry) => entry.id);
+    },
     create: (options) => createWith({ ...(options?.secrets ? { secrets: options.secrets } : {}) }),
     fromSnapshot: (id, options) =>
       createWith({ from: id, ...(options?.secrets ? { secrets: options.secrets } : {}) }),

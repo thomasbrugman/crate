@@ -225,3 +225,24 @@ describe("CrateBox.pause and resume (memory)", () => {
   });
 });
 
+
+describe("T6 seam: box ids, connect and snapshot listing", () => {
+  it("exposes the box id and reconnects to a live box by id", async () => {
+    const provider = makeMemoryProvider();
+    const box = await provider.create(undefined);
+    expect(typeof box.id).toBe("string");
+    const again = await provider.connect!(box.id!);
+    expect(again.id).toBe(box.id);
+    await box.destroy();
+    await expect(provider.connect!(box.id!)).rejects.toThrow(/not found/);
+  });
+
+  it("lists snapshot ids read-only", async () => {
+    const provider = makeMemoryProvider();
+    const box = await provider.create(undefined);
+    const id = await box.snapshot("x");
+    expect(await provider.listSnapshotIds!()).toEqual([id]);
+    await provider.deleteSnapshot(id);
+    expect(await provider.listSnapshotIds!()).toEqual([]);
+  });
+});
