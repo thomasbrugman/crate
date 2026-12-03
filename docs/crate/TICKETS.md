@@ -49,3 +49,16 @@ Blocked by: T1 (merged). Must land before any release.
 ## T12. Remaining T3 user-facing strings
 Leftover "t3"/"T3" text in CLI output (pair.ts around line 587, connect.ts, connect.test.ts). Keep feedback subject names (API contract) unchanged.
 Blocked by: T1 (merged).
+
+## T13. Redact secrets from Box process logs
+`CrateProcess.logs()` returns raw output. Pass secret values to the SDK's redaction (createSandbox `secrets`) or redact in the seam, and test that a started process printing its key never returns it. Blocked by: T3 step 1 (merged). Must land before real keys are used in a Box.
+
+## T14. Verify how env reaches the Box
+Read from the SDK source (@opencoredev/sandbox-sdk 1.4.0): `start({ env })` writes the env into a restart record at /tmp/.sandbox-sdk/procs/<name>/restart.json (mode 0600) and passes it through the provider's exec. Verify on a real Box with a dummy secret: where it appears (process list, record files, Upstash console logs, snapshots), and decide the injection method. A snapshot must never be taken while such a record exists. Blocked by: T3 step 1 (merged). Done when: a written note with evidence, and a snapshot-scan test for the dummy secret.
+
+## T15. Test gaps in BoxEnvironment (from review)
+Cover: `stop()` when `server.stop()` rejects (box still destroyed), failure in `preview()` after the server started (box destroyed), `destroy()` rejecting in the failure path (original error preserved), and a real-provider smoke test behind an env flag (UPSTASH_BOX_API_KEY) that is skipped in CI.
+Blocked by: T3 step 1 (merged).
+
+## T16. Host gateway for Box environments (T3 step 3)
+See docs/crate/design/T3-gateway.md. Blocked by: T3 step 1 (merged).
