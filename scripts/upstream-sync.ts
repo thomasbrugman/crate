@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalFetch:off
 /**
  * T8: merge the newest stable upstream release into crate through a PR.
  *
