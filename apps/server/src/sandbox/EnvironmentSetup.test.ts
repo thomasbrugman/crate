@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { setupEnvironment, type EnvironmentSetupInput } from "./EnvironmentSetup.ts";
+import {
+  setupEnvironment,
+  sweepSnapshots,
+  type EnvironmentSetupInput,
+} from "./EnvironmentSetup.ts";
+import { SnapshotJournal } from "./SnapshotJournal.ts";
 import type { CrateBox, CrateSandboxProvider } from "./SandboxProvider.ts";
 import { SnapshotRegistry, type SnapshotKeyParts } from "./SnapshotRegistry.ts";
 
@@ -327,3 +332,136 @@ describe("setupEnvironment", () => {
     expect(log.some((line) => line.startsWith("deleteSnapshot:build-snap-id"))).toBe(true);
   });
 });
+
+describe("T6 journal, force, retention and sweep", () => {
+  // A provider whose snapshot ids are UUIDs, like the real ones, so the journal accepts
+  // them. Tracks every deleted id.
+  function uuidProvider() {
+    let next = 0;
+    const deleted: string[] = [];
+    const makeBox = (): CrateBox => ({
+      start: async () => {
+        throw new Error("the crate server must never start in a setup box");
+      },
+      preview: async () => ({ url: "", headers: {} }),
+      run: async (command) => {
+        if (command.includes("sha256sum") && command.includes("pnpm-lock.yaml")) {
+          return { ok: true, stdout: "lockhash  pnpm-lock.yaml\n", stderr: "" };
+        }
+        if (command.includes("sha256sum") && command.includes("t3.json")) {
+          return {
+            ok: true,
+            stdout:
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  /workspace/repo/t3.json\n",
+            stderr: "",
+          };
+        }
+        return { ok: true, stdout: "", stderr: "" };
+      },
+      writeFile: async () => undefined,
+      readFile: async () => "",
+      snapshot: async () => {
+        next++;
+        return `00000000-0000-4000-8000-${String(next).padStart(12, "0")}`;
+      },
+      destroy: async () => undefined,
+    });
+    const provider: CrateSandboxProvider = {
+      name: "fake",
+      create: async () => makeBox(),
+      fromSnapshot: async () => makeBox(),
+      hasSnapshot: async () => true,
+      deleteSnapshot: async (id) => {
+        deleted.push(id);
+      },
+    };
+    return { provider, deleted };
+  }
+
+  async function journalIn() {
+    const dir = await mkdtemp(join(tmpdir(), "crate-journal-setup-"));
+    dirs.push(dir);
+    return new SnapshotJournal(join(dir, "snapshots.journal.json"));
+  }
+
+  it("journals the clone and final snapshots; the final one ends ready, the clone forgotten", async () => {
+    const { provider } = uuidProvider();
+    const registry = await registryIn();
+    const journal = await journalIn();
+    const result = await setupEnvironment(
+      inputFor(provider, registry, { journal }),
+    );
+    const records = await journal.all();
+    expect(records).toEqual([
+      { id: result.snapshotId, state: "ready", createdAt: expect.any(Number) },
+    ]);
+  });
+
+  it("force rebuilds despite a matching ready entry, and the old id becomes delete-pending", async () => {
+    const { provider } = uuidProvider();
+    const registry = await registryIn();
+    const journal = await journalIn();
+    const first = await setupEnvironment(inputFor(provider, registry, { journal }));
+    const second = await setupEnvironment(
+      inputFor(provider, registry, { journal, force: true, deleteGraceMs: 60_000 }),
+    );
+    expect(second.snapshotId).not.toBe(first.snapshotId);
+    expect((await registry.get(first.key))?.snapshotId).toBe(second.snapshotId);
+    const records = await journal.all();
+    const old = records.find((r) => r.id === first.snapshotId);
+    expect(old?.state).toBe("delete-pending");
+    expect(old?.deleteAfter).toBeGreaterThan(Date.now());
+    // Without force, the ready entry is reused and nothing new is journaled.
+    const third = await setupEnvironment(inputFor(provider, registry, { journal }));
+    expect(third.snapshotId).toBe(second.snapshotId);
+    expect(third.reused).toBe(true);
+  });
+
+  it("retention keeps only the latest N ready per group and retires the overflow", async () => {
+    const { provider } = uuidProvider();
+    const registry = await registryIn();
+    const journal = await journalIn();
+    const sha2 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const first = await setupEnvironment(
+      inputFor(provider, registry, { journal, keepReady: 1 }),
+    );
+    const second = await setupEnvironment(
+      inputFor(provider, registry, {
+        journal,
+        keepReady: 1,
+        keyParts: { ...keyParts, commitSha: sha2 },
+      }),
+    );
+    expect(second.snapshotId).not.toBe(first.snapshotId);
+    // The overflow entry left the registry and its snapshot is delete-pending.
+    expect(await registry.get(first.key)).toBeUndefined();
+    const old = (await journal.all()).find((r) => r.id === first.snapshotId);
+    expect(old?.state).toBe("delete-pending");
+    // The per-branch pointer aims at the newer build.
+    expect((await registry.resolveBranch("acme/app", "main"))?.snapshotId).toBe(
+      second.snapshotId,
+    );
+  });
+
+  it("the sweeper deletes only due journaled ids, one by one, and forgets them", async () => {
+    const { provider, deleted } = uuidProvider();
+    const journal = await journalIn();
+    const dueId = "00000000-0000-4000-8000-0000000000aa";
+    const laterId = "00000000-0000-4000-8000-0000000000bb";
+    await journal.record(dueId, "delete-pending", 1, Date.now() - 1000);
+    await journal.record(laterId, "delete-pending", 1, Date.now() + 3_600_000);
+    await sweepSnapshots(provider, journal);
+    expect(deleted).toEqual([dueId]);
+    expect((await journal.all()).map((r) => r.id)).toEqual([laterId]);
+    // A failing delete stays journaled for the next sweep.
+    const failProvider: CrateSandboxProvider = {
+      ...provider,
+      deleteSnapshot: async () => {
+        throw new Error("api down");
+      },
+    };
+    await sweepSnapshots(failProvider, journal);
+    expect((await journal.all()).map((r) => r.id)).toEqual([laterId]);
+  });
+});
+
