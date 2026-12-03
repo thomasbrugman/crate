@@ -161,6 +161,16 @@ describe("scan script (real execution in a temp dir)", () => {
     expect(res.stderr).toContain("no scan patterns");
   });
 
+  it("fails closed when grep cannot read a root (exit > 1)", async () => {
+    const { script } = await scannedDir();
+    const res = await runScript(script, ["DUMMY_SECRET"], {
+      DUMMY_SECRET: SECRET,
+      CRATE_SCAN_ROOTS: "/definitely/not/a/real/directory",
+    });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("scan failed");
+  });
+
   it("scanBoxForSecrets rejects invalid variable names", async () => {
     const fakeBox = {
       start: async () => {

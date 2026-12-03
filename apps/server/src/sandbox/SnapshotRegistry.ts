@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalConsole:off
 /**
  * Ticket T5: the host-side snapshot registry (design/T5-snapshot.md). Maps a Snapshot key to the
  * provider's snapshot id. The key covers everything that makes a snapshot reusable: provider,
@@ -160,7 +160,9 @@ export class SnapshotRegistry {
       return parse(raw);
     } catch {
       // It is a cache: move the corrupt file aside and continue empty.
-      await rename(this.path, `${this.path}.corrupt-${Date.now()}`).catch(() => undefined);
+      const aside = `${this.path}.corrupt-${Date.now()}`;
+      await rename(this.path, aside).catch(() => undefined);
+      console.warn(`crate: snapshot registry at ${this.path} was corrupt; moved aside to ${aside}`);
       return emptyData();
     }
   }

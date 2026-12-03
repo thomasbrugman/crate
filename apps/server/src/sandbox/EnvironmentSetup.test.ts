@@ -29,7 +29,7 @@ const keyParts: SnapshotKeyParts = {
   branch: "main",
   commitSha: SHA,
   lockfileHashes: { "pnpm-lock.yaml": "lockhash" },
-  setupScriptHash: "scripthash",
+  setupScriptHash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   crateBuild: "0.0.0-test",
   install: ["pnpm install --frozen-lockfile", "pnpm build:server"],
   workdir: "/workspace/repo",
@@ -49,14 +49,14 @@ function recordingProvider(opts: { failScan?: boolean; failClone?: boolean; hasS
       if (opts.failClone && command.includes("git ") && command.includes(" clone ")) {
         return { ok: false, stdout: "", stderr: "clone denied" };
       }
-      if (opts.failScan && command.startsWith("sh /tmp/crate-scan.sh")) {
+      if (opts.failScan && command.includes("sh /tmp/crate-scan.sh")) {
         return { ok: false, stdout: "", stderr: "secret material found" };
       }
       if (command.includes("sha256sum") && command.includes("pnpm-lock.yaml")) {
         return { ok: true, stdout: "lockhash  pnpm-lock.yaml\n", stderr: "" };
       }
       if (command.includes("sha256sum") && command.includes("t3.json")) {
-        return { ok: true, stdout: "scripthash  /workspace/repo/t3.json\n", stderr: "" };
+        return { ok: true, stdout: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  /workspace/repo/t3.json\n", stderr: "" };
       }
       return { ok: true, stdout: "", stderr: "" };
     },
@@ -148,7 +148,7 @@ describe("setupEnvironment", () => {
     // The key is verified against the checkout, the scan runs before the clone snapshot, the
     // build box starts from it, the clone snapshot is deleted, both boxes are destroyed.
     expect(log.some((line) => line.includes("sha256sum") && line.includes("pnpm-lock.yaml"))).toBe(true);
-    const scan = log.findIndex((line) => line === "clone:run:sh /tmp/crate-scan.sh GITHUB_TOKEN");
+        const scan = log.findIndex((line) => line.startsWith("clone:run:") && line.includes("sh /tmp/crate-scan.sh"));
     const cloneSnap = log.findIndex((line) => line.startsWith("clone:snapshot:"));
     expect(scan).toBeGreaterThan(-1);
     expect(scan).toBeLessThan(cloneSnap);
@@ -260,5 +260,65 @@ describe("setupEnvironment", () => {
       ),
     ).rejects.toThrow(/does not match the checked-out commit/);
     expect(state.destroyed).toBe(1);
+  });
+
+  it("covers a workdir outside the default roots in the scan", async () => {
+    const { provider, log } = recordingProvider();
+    const registry = await registryIn();
+    await setupEnvironment(
+      inputFor(provider, registry, { keyParts: { ...keyParts, workdir: "/opt/repo" } }),
+    );
+    const scan = log.find((line) => line.includes("CRATE_SCAN_ROOTS="));
+    expect(scan).toBeDefined();
+    expect(scan).toContain("CRATE_SCAN_ROOTS=");
+    expect(scan).toContain("/opt/repo");
+    expect(scan).toContain("/etc");
+  });
+
+  it("rejects a workdir with .. and a short setupScriptHash", async () => {
+    const { provider, log } = recordingProvider();
+    const registry = await registryIn();
+    const err1 = await failureOf(() =>
+      setupEnvironment(
+        inputFor(provider, registry, { keyParts: { ...keyParts, workdir: "/opt/../etc" } }),
+      ),
+    );
+    expect(err1.message).toMatch(/workdir/);
+    const err2 = await failureOf(() =>
+      setupEnvironment(
+        inputFor(provider, registry, { keyParts: { ...keyParts, setupScriptHash: "abc123" } }),
+      ),
+    );
+    expect(err2.message).toMatch(/64-hex/);
+    expect(log).toEqual([]);
+  });
+
+  it("changes the key when the setup script string changes", async () => {
+    const { provider } = recordingProvider();
+    const registry = await registryIn();
+    const first = await setupEnvironment(inputFor(provider, registry));
+    const second = await setupEnvironment(
+      inputFor(provider, registry, { setupScript: "pnpm setup:other" }),
+    );
+    expect(first.key).not.toBe(second.key);
+    expect(second.reused).toBe(false);
+    // Same script again reuses the first key's snapshot.
+    const third = await setupEnvironment(inputFor(provider, registry));
+    expect(third.key).toBe(first.key);
+    expect(third.reused).toBe(true);
+  });
+
+  it("deletes the final snapshot when the registry write fails", async () => {
+    const { provider, log } = recordingProvider();
+    const registry = await registryIn();
+    const original = registry.set.bind(registry);
+    registry.set = (async (key: string, entry: { snapshotId: string; createdAt: number }) => {
+      if (entry.snapshotId.includes("build")) {
+        throw new Error("disk full");
+      }
+      return original(key, entry);
+    }) as SnapshotRegistry["set"];
+    await expect(setupEnvironment(inputFor(provider, registry))).rejects.toThrow(/disk full/);
+    expect(log.some((line) => line.startsWith("deleteSnapshot:build-snap-id"))).toBe(true);
   });
 });

@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off
+// @effect-diagnostics globalDate:off nodeBuiltinImport:off
 /**
  * Ticket T5: build a cached environment snapshot for a repo (design/T5-snapshot.md).
  *
@@ -13,6 +13,8 @@
  * interpolation is single-quoted, git runs with credential helpers cleared and a credential
  * helper pinned to https://github.com, and rejected inputs never echo the rejected value.
  */
+import { createHash } from "node:crypto";
+
 import type { CrateBox, CrateRunResult, CrateSandboxProvider } from "./SandboxProvider.ts";
 import { computeSnapshotKey, type SnapshotKeyParts, type SnapshotRegistry } from "./SnapshotRegistry.ts";
 
@@ -65,8 +67,18 @@ if [ "$count" -eq 0 ] || [ ! -s "$PATTERNS" ]; then
   rm -f "$PATTERNS"
   exit 1
 fi
-OUT=$(grep -ralsF -f "$PATTERNS" $ROOTS 2>/dev/null || true)
+ERR=$(mktemp /dev/shm/crate-scan-err.XXXXXX) || { rm -f "$PATTERNS"; exit 1; }
+chmod 600 "$ERR"
+OUT=$(grep -ralsF -f "$PATTERNS" $ROOTS 2>"$ERR")
+status=$?
 rm -f "$PATTERNS"
+if [ "$status" -gt 1 ]; then
+  echo "scan failed to read the filesystem:" >&2
+  cat "$ERR" >&2
+  rm -f "$ERR"
+  exit 1
+fi
+rm -f "$ERR"
 if [ -n "$OUT" ]; then
   echo "secret material found in the box filesystem:" >&2
   echo "$OUT" >&2
@@ -107,9 +119,23 @@ export interface EnvironmentSetupResult {
   readonly reused: boolean;
 }
 
+/**
+ * The registry key for a setup: the snapshot key plus, when a setup script runs, a hash of
+ * the exact script string. SessionStart derives the same key from the same inputs.
+ */
+export function computeSetupKey(keyParts: SnapshotKeyParts, setupScript?: string): string {
+  const base = computeSnapshotKey(keyParts);
+  if (!setupScript) {
+    return base;
+  }
+  const scriptHash = createHash("sha256").update(setupScript).digest("hex");
+  return createHash("sha256").update(`${base}:${scriptHash}`).digest("hex");
+}
+
 const REPO_NAME = /^[a-z0-9](?:[a-z0-9-]{0,38})\/[a-z0-9._-]{1,100}$/i;
 const WORKDIR_NAME = /^\/[A-Za-z0-9_./-]+$/;
 const SHA_40 = /^[0-9a-f]{40}$/;
+const SHA_256 = /^[0-9a-f]{64}$/;
 const LOCKFILE_PATH = /^[A-Za-z0-9_./-]+$/;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
 
@@ -121,8 +147,14 @@ function assertSafeInputs(input: EnvironmentSetupInput): void {
   if (!SHA_40.test(input.keyParts.commitSha)) {
     throw new Error("commitSha must be a full 40-hex SHA");
   }
-  if (!WORKDIR_NAME.test(input.keyParts.workdir)) {
+  if (!WORKDIR_NAME.test(input.keyParts.workdir) || input.keyParts.workdir.includes("..")) {
     throw new Error("workdir must be an absolute path of safe characters");
+  }
+  if (
+    input.keyParts.setupScriptHash !== undefined &&
+    !SHA_256.test(input.keyParts.setupScriptHash)
+  ) {
+    throw new Error("setupScriptHash must be a full 64-hex SHA-256");
   }
   for (const path of Object.keys(input.keyParts.lockfileHashes)) {
     if (!LOCKFILE_PATH.test(path) || path.startsWith("/") || path.includes("..")) {
@@ -153,15 +185,27 @@ async function cleanupBox(box: CrateBox, command: string): Promise<void> {
  * filesystem, in plain, base64, URL-encoded or base64("x-access-token:value") form. Fails
  * closed: an unset variable or an empty pattern set refuses the snapshot too.
  */
-export async function scanBoxForSecrets(box: CrateBox, envNames: readonly string[]): Promise<void> {
+export async function scanBoxForSecrets(
+  box: CrateBox,
+  envNames: readonly string[],
+  extraRoots: readonly string[] = [],
+): Promise<void> {
   for (const name of envNames) {
     if (!ENV_NAME.test(name)) {
       throw new Error("scan variable names must be plain uppercase env names");
     }
   }
+  for (const root of extraRoots) {
+    if (!WORKDIR_NAME.test(root) || root.includes("..")) {
+      throw new Error("scan roots must be absolute paths of safe characters");
+    }
+  }
   if (envNames.length === 0) return;
+  const roots = ["/tmp", "/home", "/workspace", "/root", "/etc", "/var", ...extraRoots];
   await box.writeFile(SCAN_PATH, SCAN_SCRIPT);
-  const result = await box.run(`sh ${SCAN_PATH} ${envNames.join(" ")}`);
+  const result = await box.run(
+    `CRATE_SCAN_ROOTS=${sh(roots.join(" "))} sh ${SCAN_PATH} ${envNames.join(" ")}`,
+  );
   await box.run(`rm -f ${SCAN_PATH}`).catch(() => undefined);
   if (!result.ok) {
     throw new Error(
@@ -199,7 +243,8 @@ async function verifyKeyMatchesCheckout(box: CrateBox, keyParts: SnapshotKeyPart
       box.run(`sha256sum -- ${sh(`${keyParts.workdir}/t3.json`)}`),
       "t3.json hash check",
     );
-    if (!res.stdout.startsWith(keyParts.setupScriptHash)) {
+    const actual = res.stdout.trim().split(/\s+/)[0] ?? "";
+    if (actual !== keyParts.setupScriptHash) {
       throw new Error("snapshot key does not match the checked-out commit (t3.json hash)");
     }
   }
@@ -263,7 +308,7 @@ async function setupEnvironmentInner(
       await verifyKeyMatchesCheckout(cloneBox, input.keyParts);
       await cleanupBox(cloneBox, CLONE_CLEANUP_COMMAND);
       if (input.gitToken) {
-        await scanBoxForSecrets(cloneBox, ["GITHUB_TOKEN"]);
+        await scanBoxForSecrets(cloneBox, ["GITHUB_TOKEN"], [workdir]);
       }
       cloneSnapshotId = await cloneBox.snapshot(`${prefix}-clone`);
     } finally {
@@ -289,7 +334,13 @@ async function setupEnvironmentInner(
       await buildBox.destroy().catch(() => undefined);
     }
 
-    await input.registry.set(key, { snapshotId, createdAt: Date.now() });
+    try {
+      await input.registry.set(key, { snapshotId, createdAt: Date.now() });
+    } catch (cause) {
+      // The snapshot is unreachable without its registry entry: delete it rather than leak it.
+      await input.provider.deleteSnapshot(snapshotId).catch(() => undefined);
+      throw cause;
+    }
     return { key, snapshotId, reused: false };
   } catch (cause) {
     await deleteCloneSnapshot();
@@ -307,7 +358,7 @@ const inflight = new WeakMap<SnapshotRegistry, Map<string, Promise<EnvironmentSe
  */
 export function setupEnvironment(input: EnvironmentSetupInput): Promise<EnvironmentSetupResult> {
   assertSafeInputs(input);
-  const key = computeSnapshotKey(input.keyParts);
+  const key = computeSetupKey(input.keyParts, input.setupScript);
   let forRegistry = inflight.get(input.registry);
   if (!forRegistry) {
     forRegistry = new Map();
