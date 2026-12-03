@@ -94,10 +94,10 @@ describe("environment release checks", () => {
       "fetch",
       vi.fn(async (url: string) => {
         if (url === "https://github.com/pingdotgg/t3code/releases.atom") return feed(...nightlies);
-        if (url === "https://api.github.com/repos/pingdotgg/t3code/releases?per_page=100&page=1") {
+        if (url === "https://api.github.com/repos/thomasbrugman/crate/releases?per_page=100&page=1") {
           return Response.json(Array.from({ length: 100 }, () => ({ tag_name: "v2.0.0" })));
         }
-        if (url === "https://api.github.com/repos/pingdotgg/t3code/releases?per_page=100&page=2") {
+        if (url === "https://api.github.com/repos/thomasbrugman/crate/releases?per_page=100&page=2") {
           return Response.json([
             { tag_name: "v1.0.0-preview.20260925.1", draft: true },
             { tag_name: "v1.0.0-preview.20260924.3" },

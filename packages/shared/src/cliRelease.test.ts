@@ -1,8 +1,27 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { cliArchiveTarCommand, newestCliReleaseVersion, parseChecksums } from "./cliRelease.ts";
+import {
+  CLI_RELEASES_PAGE_URL,
+  cliArchiveTarCommand,
+  cliReleaseAssetUrl,
+  cliReleaseIndexPageUrl,
+  newestCliReleaseVersion,
+  parseChecksums,
+} from "./cliRelease.ts";
 
 describe("cliRelease", () => {
+  it("points updates and downloads at crate's own releases, never upstream T3", () => {
+    const urls = [
+      CLI_RELEASES_PAGE_URL,
+      cliReleaseIndexPageUrl(1),
+      cliReleaseAssetUrl("1.2.3", "SHA256SUMS", undefined),
+    ];
+    for (const url of urls) {
+      expect(url).toContain("thomasbrugman/crate");
+      expect(url).not.toContain("pingdotgg");
+    }
+  });
+
   it("parses sha256sum output including binary-mode markers", () => {
     const checksums = parseChecksums(
       [
