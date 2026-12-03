@@ -201,7 +201,7 @@ describe("resolveUserMessagePresentation", () => {
   });
 
   it("attributes older server-sent restart continuations to crate, not another agent", () => {
-    const text = "Note: the crate server restarted.";
+    const text = "Note: the T3 server restarted.";
     expect(
       resolveUserMessagePresentation({
         role: "user",
