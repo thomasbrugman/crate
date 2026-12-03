@@ -83,10 +83,6 @@ import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
-// One test here failed once under CI runner load and passed on re-run (T21). Retry the file
-// instead of changing behavior.
-vi.setConfig({ retry: 2 });
-
 const projectId = ProjectId.make("project:launch-test");
 const otherProjectId = ProjectId.make("project:launch-other");
 const encodeThreadProjection = Schema.encodeEffect(OrchestrationV2ThreadProjectionJson);
@@ -3494,142 +3490,153 @@ const concurrentTaskFolderUses = [
   "independent launch",
 ] as const;
 
-it.live.each(concurrentTaskFolderUses)("cancels task folder setup with %s", (concurrent) => {
-  const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
-  const layerGit = GitVcsDriver.layer.pipe(
-    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-launch-folders-" })),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  );
-  const layerTaskFolders = layerTaskFoldersWithGit(state).pipe(
-    Layer.provide(layerGit),
-    Layer.orDie,
-  );
-  return Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const git = yield* GitVcsDriver.GitVcsDriver;
-    const run = (cwd: string, ...args: ReadonlyArray<string>) =>
-      git
-        .execute({ operation: "launch-test", cwd, args })
-        .pipe(Effect.map((result) => result.stdout.trim()));
-    // A project folder that is not a repository, holding two that are.
-    const shop = yield* fileSystem.realPath(
-      yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-folders-" }),
+it.live.each(concurrentTaskFolderUses)(
+  "cancels task folder setup with %s",
+  (concurrent) => {
+    const state: TaskFoldersTestState = {
+      workspaceRoot: "/unset",
+      trackedFolders: [],
+      thread: null,
+    };
+    const layerGit = GitVcsDriver.layer.pipe(
+      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-launch-folders-" })),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
-    const repositories = [path.join(shop, "api"), path.join(shop, "web")];
-    for (const folder of repositories) {
-      yield* fileSystem.makeDirectory(folder);
-      yield* run(folder, "init", "-b", "main");
-      yield* run(folder, "config", "user.email", "launch@example.test");
-      yield* run(folder, "config", "user.name", "Launch");
-      yield* fileSystem.writeFileString(path.join(folder, "README.md"), "start\n");
-      yield* run(folder, "add", ".");
-      yield* run(folder, "commit", "-m", "initial");
-    }
-    state.workspaceRoot = shop;
-    state.trackedFolders = repositories.map((folder) => ({
-      path: folder,
-      name: path.basename(folder),
-    }));
-    const entered = yield* Deferred.make<void>();
-    const parentId = ThreadId.make("thread:task-folder");
-    const harness = makeHarness({
-      taskFolders: layerTaskFolders,
-      runSetup: ({ threadId }) =>
-        threadId === parentId
-          ? Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never))
-          : Effect.succeed({ status: "no-script" }),
-    });
-    yield* Effect.gen(function* () {
-      const launches = yield* ThreadLaunch.ThreadLaunchService;
-      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
-      const threads = yield* ThreadManagement.ThreadManagementService;
-      const taskFolders = yield* TaskFolders.TaskFolders;
-      const launched = yield* launches.launch(
-        launchInput({
-          command: "launch:task-folder",
-          thread: parentId,
-          ...(concurrent === "side chat without a run" ? {} : { message: "Start" }),
-          workspace: { type: "worktree", baseRef: "main", branch: "feature/launch" },
-        }),
+    const layerTaskFolders = layerTaskFoldersWithGit(state).pipe(
+      Layer.provide(layerGit),
+      Layer.orDie,
+    );
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const run = (cwd: string, ...args: ReadonlyArray<string>) =>
+        git
+          .execute({ operation: "launch-test", cwd, args })
+          .pipe(Effect.map((result) => result.stdout.trim()));
+      // A project folder that is not a repository, holding two that are.
+      const shop = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-folders-" }),
       );
-      yield* Deferred.await(entered);
-
-      const { thread, runs } = yield* threads.getThreadProjection(launched.threadId);
-      if (concurrent === "side chat without a run") {
-        assert.isEmpty(runs);
-      } else {
-        assert.equal(runs[0]?.status, "preparing");
-        assert.equal(runs[0]?.workspacePreparation?.type, "worktree");
+      const repositories = [path.join(shop, "api"), path.join(shop, "web")];
+      for (const folder of repositories) {
+        yield* fileSystem.makeDirectory(folder);
+        yield* run(folder, "init", "-b", "main");
+        yield* run(folder, "config", "user.email", "launch@example.test");
+        yield* run(folder, "config", "user.name", "Launch");
+        yield* fileSystem.writeFileString(path.join(folder, "README.md"), "start\n");
+        yield* run(folder, "add", ".");
+        yield* run(folder, "commit", "-m", "initial");
       }
-      const taskFolder = yield* taskFolders.find(thread.worktreePath!);
-      assert.equal(thread.worktreePath, taskFolder?.projectPath);
-      assert.equal(thread.branch, "feature/launch");
-      assert.sameMembers(
-        taskFolder!.repositories.map((repository) => repository.repositoryPath),
-        repositories,
-      );
-      for (const repository of taskFolder!.repositories) {
-        assert.equal(
-          yield* run(repository.worktreePath, "symbolic-ref", "--short", "HEAD"),
-          "feature/launch",
-        );
-      }
-      const stages = (yield* tracker.get(launched.threadId))!.stages;
-      assert.deepEqual(
-        stages.map((stage) => [stage.id, stage.status]),
-        [
-          ["fetch", "skipped"],
-          ["checkout", "done"],
-          ["submodules", "skipped"],
-          ["setup-script", "running"],
-          ["agent", "pending"],
-        ],
-      );
-      assert.match(stages[1]?.detail ?? "", /\(2 of 2\)$/);
-
-      if (concurrent === "independent launch") {
-        const checkoutPath = taskFolder!.repositories[0]!.worktreePath;
-        const sentinel = path.join(checkoutPath, "sentinel.txt");
-        const shared = yield* launches.launch(
+      state.workspaceRoot = shop;
+      state.trackedFolders = repositories.map((folder) => ({
+        path: folder,
+        name: path.basename(folder),
+      }));
+      const entered = yield* Deferred.make<void>();
+      const parentId = ThreadId.make("thread:task-folder");
+      const harness = makeHarness({
+        taskFolders: layerTaskFolders,
+        runSetup: ({ threadId }) =>
+          threadId === parentId
+            ? Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never))
+            : Effect.succeed({ status: "no-script" }),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const launched = yield* launches.launch(
           launchInput({
-            command: "launch:existing-checkout",
-            thread: "thread:existing-checkout",
-            workspace: { type: "existing_worktree", worktreePath: checkoutPath },
+            command: "launch:task-folder",
+            thread: parentId,
+            ...(concurrent === "side chat without a run" ? {} : { message: "Start" }),
+            workspace: { type: "worktree", baseRef: "main", branch: "feature/launch" },
           }),
         );
-        assert.equal(shared.projection.thread.worktreePath, checkoutPath);
-        yield* fileSystem.writeFileString(sentinel, "edit");
-        assert.isTrue(yield* tracker.cancel(launched.threadId));
-        assert.equal(yield* fileSystem.readFileString(sentinel), "edit");
-        assert.equal((yield* taskFolders.find(taskFolder!.root))?.root, taskFolder!.root);
-        assert.equal(
-          (yield* threads.getThreadProjection(launched.threadId)).thread.worktreePath,
-          taskFolder!.projectPath,
-        );
-        const sideChatId = yield* forkSideChat(threads, launched.threadId, "after-cancellation");
-        assert.equal(
-          (yield* threads.getThreadProjection(sideChatId)).thread.worktreePath,
-          taskFolder!.projectPath,
-        );
-        return;
-      }
-      const refused = yield* forkSideChat(threads, launched.threadId, "during-setup").pipe(
-        Effect.flip,
-      );
-      assert.equal(refused._tag, "OrchestratorDispatchError");
-      assert.isTrue(yield* tracker.cancel(launched.threadId));
+        yield* Deferred.await(entered);
 
-      assert.isNull((yield* threads.getThreadProjection(launched.threadId)).thread.worktreePath);
-      assert.isNull(yield* taskFolders.find(taskFolder!.root));
-      assert.isFalse(yield* fileSystem.exists(taskFolder!.root));
-      for (const folder of repositories) {
-        assert.equal(yield* run(folder, "branch", "--list", "feature/launch"), "");
-        assert.notInclude(yield* run(folder, "worktree", "list", "--porcelain"), taskFolder!.root);
-      }
-    }).pipe(Effect.provide(harness.layer));
-  }).pipe(Effect.provide(layerGit), Effect.scoped);
-});
+        const { thread, runs } = yield* threads.getThreadProjection(launched.threadId);
+        if (concurrent === "side chat without a run") {
+          assert.isEmpty(runs);
+        } else {
+          assert.equal(runs[0]?.status, "preparing");
+          assert.equal(runs[0]?.workspacePreparation?.type, "worktree");
+        }
+        const taskFolder = yield* taskFolders.find(thread.worktreePath!);
+        assert.equal(thread.worktreePath, taskFolder?.projectPath);
+        assert.equal(thread.branch, "feature/launch");
+        assert.sameMembers(
+          taskFolder!.repositories.map((repository) => repository.repositoryPath),
+          repositories,
+        );
+        for (const repository of taskFolder!.repositories) {
+          assert.equal(
+            yield* run(repository.worktreePath, "symbolic-ref", "--short", "HEAD"),
+            "feature/launch",
+          );
+        }
+        const stages = (yield* tracker.get(launched.threadId))!.stages;
+        assert.deepEqual(
+          stages.map((stage) => [stage.id, stage.status]),
+          [
+            ["fetch", "skipped"],
+            ["checkout", "done"],
+            ["submodules", "skipped"],
+            ["setup-script", "running"],
+            ["agent", "pending"],
+          ],
+        );
+        assert.match(stages[1]?.detail ?? "", /\(2 of 2\)$/);
+
+        if (concurrent === "independent launch") {
+          const checkoutPath = taskFolder!.repositories[0]!.worktreePath;
+          const sentinel = path.join(checkoutPath, "sentinel.txt");
+          const shared = yield* launches.launch(
+            launchInput({
+              command: "launch:existing-checkout",
+              thread: "thread:existing-checkout",
+              workspace: { type: "existing_worktree", worktreePath: checkoutPath },
+            }),
+          );
+          assert.equal(shared.projection.thread.worktreePath, checkoutPath);
+          yield* fileSystem.writeFileString(sentinel, "edit");
+          assert.isTrue(yield* tracker.cancel(launched.threadId));
+          assert.equal(yield* fileSystem.readFileString(sentinel), "edit");
+          assert.equal((yield* taskFolders.find(taskFolder!.root))?.root, taskFolder!.root);
+          assert.equal(
+            (yield* threads.getThreadProjection(launched.threadId)).thread.worktreePath,
+            taskFolder!.projectPath,
+          );
+          const sideChatId = yield* forkSideChat(threads, launched.threadId, "after-cancellation");
+          assert.equal(
+            (yield* threads.getThreadProjection(sideChatId)).thread.worktreePath,
+            taskFolder!.projectPath,
+          );
+          return;
+        }
+        const refused = yield* forkSideChat(threads, launched.threadId, "during-setup").pipe(
+          Effect.flip,
+        );
+        assert.equal(refused._tag, "OrchestratorDispatchError");
+        assert.isTrue(yield* tracker.cancel(launched.threadId));
+
+        assert.isNull((yield* threads.getThreadProjection(launched.threadId)).thread.worktreePath);
+        assert.isNull(yield* taskFolders.find(taskFolder!.root));
+        assert.isFalse(yield* fileSystem.exists(taskFolder!.root));
+        for (const folder of repositories) {
+          assert.equal(yield* run(folder, "branch", "--list", "feature/launch"), "");
+          assert.notInclude(
+            yield* run(folder, "worktree", "list", "--porcelain"),
+            taskFolder!.root,
+          );
+        }
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(Effect.provide(layerGit), Effect.scoped);
+  },
+  { retry: 2 },
+);
 
 it.effect(
   "deletes a claimed worktree's branch when setup is cancelled before checkout returns",
