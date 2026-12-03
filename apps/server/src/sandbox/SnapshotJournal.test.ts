@@ -83,6 +83,44 @@ describe("SnapshotJournal", () => {
     await journal.remove(ID_A);
   });
 
+  it("building() returns only records that never reached the registry", async () => {
+    await journal.record(ID_A, "building", 1000);
+    await journal.record(ID_B, "building", 1000);
+    await journal.markReady(ID_B);
+    await journal.record(ID_C, "delete-pending", 1000, 2000);
+    expect((await journal.building()).map((record) => record.id)).toEqual([ID_A]);
+  });
+
+  it("recordDeleteFailure counts attempts and makes the id due again immediately", async () => {
+    await journal.record(ID_A, "delete-pending", 1000, Date.now() + 3_600_000);
+    const before = Date.now();
+    const first = await journal.recordDeleteFailure(ID_A, before);
+    expect(first).toBe(1);
+    const second = await journal.recordDeleteFailure(ID_A, before);
+    expect(second).toBe(2);
+    const record = (await journal.all()).find((entry) => entry.id === ID_A);
+    expect(record).toMatchObject({
+      state: "delete-pending",
+      attempts: 2,
+      deleteAfter: before,
+    });
+    // Due again right away: the original future grace timestamp is gone.
+    expect((await journal.due(Date.now())).map((entry) => entry.id)).toEqual([ID_A]);
+    // Transitions preserve the attempt count.
+    await journal.markDeletePending(ID_A, Date.now() + 3_600_000);
+    expect((await journal.all()).find((entry) => entry.id === ID_A)?.attempts).toBe(2);
+  });
+
+  it("drops a record with a bad attempts field on read", async () => {
+    await journal.record(ID_A, "delete-pending", 1000, 2000);
+    const raw = JSON.parse(await readFile(join(dir, "snapshots.journal.json"), "utf8")) as {
+      records: Record<string, { attempts?: unknown }>;
+    };
+    raw.records[ID_A]!.attempts = "many";
+    await writeFile(join(dir, "snapshots.journal.json"), JSON.stringify(raw));
+    expect(await journal.all()).toEqual([]);
+  });
+
   it("isSnapshotId accepts UUIDs and rejects everything else", () => {
     expect(isSnapshotId(ID_A)).toBe(true);
     expect(isSnapshotId(ID_A.toUpperCase())).toBe(true);

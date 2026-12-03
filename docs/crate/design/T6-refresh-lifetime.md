@@ -70,6 +70,15 @@ untouched, is logged with the reason, and retries on the next trigger, never on 
 
 ## Garbage collection
 
+**The fallback compares against the snapshot's hashes, not the head's.** A branch-pointer
+snapshot was built at an older commit and holds that commit's installed dependencies. The
+registry entry therefore stores the lockfile and t3.json hashes of the commit it was BUILT
+at, and the fallback marks the snapshot stale when the checked-out head differs from THOSE
+hashes — comparing against the head's own key parts would trivially pass and leave stale
+`node_modules`. An entry without stored hashes (pre-T6) is always treated stale. A dead
+pointer entry is dropped and its id journaled (grace period) rather than re-probed at every
+start.
+
 **Journal, not memory.** One `snapshots.journal.json` next to the registry, same atomic-write
 and corrupt-aside discipline as the registry (a corrupt journal moves to
 `<path>.corrupt-<timestamp>` and GC continues empty; ids are validated on read: Upstash
@@ -97,7 +106,26 @@ snapshot ids are UUIDs, anything else is dropped from the journal, never passed 
   user's own, and the delete API treats a malformed request as delete-all).
   `deleteSnapshot` already refuses blank ids. The sweeper never calls `hasSnapshot`: on
   Upstash that probe creates a throwaway Box per call — far too costly for a periodic sweep.
-  Delete failures stay journaled and retry at server start and after every swap.
+  Delete failures stay journaled (due again immediately) and retry at server start and after
+  every swap, up to 5 attempts, then a server-log warning names the id for manual deletion
+  by id. A snapshot the provider reports as not found counts as deleted and is forgotten.
+- **Crashed builds are collected too.** A `building` record older than 1 hour whose id no
+  registry entry references means the build crashed between creating the snapshot and the
+  swap; the sweeper marks it `delete-pending` (due now) and it leaves through the same
+  one-id-at-a-time path. A `building` record that IS registry-referenced (a `markReady`
+  failure after a successful swap) is never collected — that snapshot is live.
+- **A failed delete never forgets the id.** Every delete call site (clone-snapshot cleanup,
+  the registry-write failure path, the sweeper) marks the id `delete-pending`, due now, when
+  the provider delete throws, and forgets it only after a successful delete. If journaling
+  the final snapshot itself fails, the snapshot is deleted immediately; if that delete also
+  fails, the id is journaled due now, and if even that fails a warning names the id.
+- **Single-process assumption.** The registry and journal locks are in-process only: one
+  crate server owns one crate home. Two servers against the same home can overwrite each
+  other's files. (The service model already runs one server per base directory.)
+- **The journal is optional at the seam, but GC requires it.** `setupEnvironment` and
+  `startSession` accept a missing journal so the sandbox module stays usable standalone;
+  without one, replaced snapshots are never queued and GC is off. The server wiring (PR4)
+  always passes one.
 
 ## Box lifetime
 

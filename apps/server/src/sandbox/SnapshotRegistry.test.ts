@@ -157,6 +157,48 @@ describe("SnapshotRegistry", () => {
     expect(await registry.resolveBranch("owner/repo", "other")).toBeUndefined();
   });
 
+  it("round-trips keyHashes, with and without a setupScriptHash", async () => {
+    const { registry } = await registryIn();
+    await registry.set("k1", {
+      snapshotId: "snap-1",
+      createdAt: 1,
+      keyHashes: { lockfileHashes: { "pnpm-lock.yaml": "abc" }, setupScriptHash: "def" },
+    });
+    await registry.set("k2", {
+      snapshotId: "snap-2",
+      createdAt: 2,
+      keyHashes: { lockfileHashes: { "pnpm-lock.yaml": "abc" } },
+    });
+    expect((await registry.get("k1"))?.keyHashes).toEqual({
+      lockfileHashes: { "pnpm-lock.yaml": "abc" },
+      setupScriptHash: "def",
+    });
+    expect((await registry.get("k2"))?.keyHashes).toEqual({
+      lockfileHashes: { "pnpm-lock.yaml": "abc" },
+    });
+  });
+
+  it("dropBranch removes the pointer and its entry, and returns the dropped entry", async () => {
+    const { registry } = await registryIn();
+    const group = {
+      repo: "owner/repo",
+      branch: "main",
+      provider: "upstash",
+      providerAccount: "acct",
+    };
+    await registry.set("k1", { snapshotId: "snap-1", createdAt: 1, group });
+    await registry.set("k2", { snapshotId: "snap-2", createdAt: 2, group });
+    // The pointer aims at the latest set (k2).
+    const dropped = await registry.dropBranch(group.repo, group.branch);
+    expect(dropped?.snapshotId).toBe("snap-2");
+    expect(await registry.resolveBranch(group.repo, group.branch)).toBeUndefined();
+    expect(await registry.get("k2")).toBeUndefined();
+    expect((await registry.get("k1"))?.snapshotId).toBe("snap-1");
+    // Dropping again is a no-op.
+    expect(await registry.dropBranch(group.repo, group.branch)).toBeUndefined();
+    expect(await registry.dropBranch("nobody/app", "main")).toBeUndefined();
+  });
+
   it("list() returns every entry for the retention sweep", async () => {
     const { registry } = await registryIn();
     await registry.set("key-a", { snapshotId: "snap-a", createdAt: 1 });

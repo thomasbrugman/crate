@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,6 +8,7 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import { computeSetupKey } from "./EnvironmentSetup.ts";
 import type { CrateBox, CrateSandboxProvider } from "./SandboxProvider.ts";
 import { startSession, type SessionStartInput } from "./SessionStart.ts";
+import { SnapshotJournal } from "./SnapshotJournal.ts";
 import { SnapshotRegistry, type SnapshotKeyParts } from "./SnapshotRegistry.ts";
 
 const dirs: string[] = [];
@@ -15,6 +16,11 @@ async function registryIn() {
   const dir = await mkdtemp(join(tmpdir(), "crate-sessionstart-"));
   dirs.push(dir);
   return new SnapshotRegistry(join(dir, "snapshots.json"));
+}
+async function journalIn() {
+  const dir = await mkdtemp(join(tmpdir(), "crate-sessionstart-journal-"));
+  dirs.push(dir);
+  return new SnapshotJournal(join(dir, "snapshots.journal.json"));
 }
 afterAll(async () => {
   await Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true })));
@@ -382,6 +388,8 @@ describe("T6 per-branch fallback and stale report", () => {
     expect(result.builtSnapshot).toBe(false);
     expect(built).toBe(0);
     expect(log.some((line) => line.includes("fromSnapshot:branch-snap:"))).toBe(true);
+    // A pre-T6 entry without stored hashes cannot prove freshness: slow path + stale.
+    expect(result.stale).toBe(true);
     await result.environment.stop();
   });
 
@@ -409,6 +417,84 @@ describe("T6 per-branch fallback and stale report", () => {
     );
     expect(result.stale).toBe(true);
     expect(staleCalls).toBe(1);
+    await result.environment.stop();
+  });
+
+  it("the fallback compares against the snapshot's stored hashes, so drifted deps go slow", async () => {
+    // The box holds the HEAD's lockfile (matching keyParts), but the pointer's snapshot
+    // was built at an older commit with a different lockfile: its installed dependencies
+    // are the older commit's. Comparing against the head's key parts would wrongly pass.
+    const { provider, log } = recordingProvider();
+    const registry = await registryIn();
+    await registry.set("other-key", {
+      snapshotId: "branch-snap",
+      createdAt: 1,
+      group,
+      keyHashes: {
+        lockfileHashes: { "pnpm-lock.yaml": "older-commit-lockfile-hash" },
+        setupScriptHash: createHash("sha256").update(T3JSON_CONTENTS).digest("hex"),
+      },
+    });
+    let staleCalls = 0;
+    const result = await startSession(
+      inputFor(provider, registry, {
+        onStale: () => {
+          staleCalls++;
+        },
+      }),
+    );
+    expect(result.snapshotId).toBe("branch-snap");
+    expect(result.stale).toBe(true);
+    expect(staleCalls).toBe(1);
+    expect(log.some((line) => line.includes("pnpm install --frozen-lockfile"))).toBe(true);
+    expect(result.timings.slowPathMs).toBeDefined();
+    await result.environment.stop();
+  });
+
+  it("the fallback with matching stored hashes skips the slow path", async () => {
+    const { provider, log } = recordingProvider();
+    const registry = await registryIn();
+    await registry.set("other-key", {
+      snapshotId: "branch-snap",
+      createdAt: 1,
+      group,
+      keyHashes: {
+        lockfileHashes: keyParts.lockfileHashes,
+        setupScriptHash: createHash("sha256").update(T3JSON_CONTENTS).digest("hex"),
+      },
+    });
+    let staleCalls = 0;
+    const result = await startSession(
+      inputFor(provider, registry, {
+        onStale: () => {
+          staleCalls++;
+        },
+      }),
+    );
+    expect(result.snapshotId).toBe("branch-snap");
+    expect(result.stale).toBe(false);
+    expect(staleCalls).toBe(0);
+    expect(result.timings.slowPathMs).toBeUndefined();
+    expect(log.some((line) => line.includes("pnpm install --frozen-lockfile"))).toBe(false);
+    await result.environment.stop();
+  });
+
+  it("drops and journals a dead branch pointer instead of re-probing it at every start", async () => {
+    const { provider } = recordingProvider({ hasSnapshots: false });
+    const registry = await registryIn();
+    const journal = await journalIn();
+    const deadId = "00000000-0000-4000-8000-0000000000aa";
+    await registry.set("other-key", { snapshotId: deadId, createdAt: 1, group });
+    const result = await startSession(inputFor(provider, registry, { journal }));
+    expect(result.snapshotId).toBe("built-snap");
+    expect(result.builtSnapshot).toBe(true);
+    // The pointer and its entry are gone, and the dead id is journaled delete-pending
+    // (with the grace period) in case the probe lied.
+    expect(await registry.resolveBranch("acme/app", "main")).toBeUndefined();
+    expect(await registry.get("other-key")).toBeUndefined();
+    const record = (await journal.all()).find((r) => r.id === deadId);
+    expect(record?.state).toBe("delete-pending");
+    expect(record?.deleteAfter).toBeGreaterThan(Date.now());
     await result.environment.stop();
   });
 

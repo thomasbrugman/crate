@@ -25,6 +25,7 @@ import { startServerInBox, type BoxEnvironment } from "./BoxEnvironment.ts";
 import { PROVIDER_ENV, REPO_TOKEN_ENV } from "./CredentialStore.ts";
 import { CREDENTIAL_HELPER_SCRIPT, computeSetupKey } from "./EnvironmentSetup.ts";
 import type { CrateBox, CrateSandboxProvider } from "./SandboxProvider.ts";
+import type { SnapshotJournal } from "./SnapshotJournal.ts";
 import type { SnapshotKeyParts, SnapshotRegistry } from "./SnapshotRegistry.ts";
 
 const HELPER_PATH = "/tmp/crate-git-credential.sh";
@@ -75,6 +76,13 @@ export interface SessionStartInput {
    * background rebuild (setupEnvironment); the session itself is already running.
    */
   readonly onStale?: () => void;
+  /**
+   * T6: when given, a dead branch pointer's snapshot id is journaled delete-pending (grace
+   * period below), so a probe that lied still gets its snapshot deleted by the sweeper.
+   */
+  readonly journal?: SnapshotJournal;
+  /** Grace period before a dead pointer's snapshot is deleted (default 24 h). */
+  readonly deleteGraceMs?: number;
 }
 
 export interface SessionStartTimings {
@@ -214,6 +222,13 @@ export async function startSession(input: SessionStartInput): Promise<SessionSta
     return (await input.buildSnapshot()).snapshotId;
   };
   let snapshotId: string;
+  // The hashes the checked-out files must match: the head's own key parts for an exact hit,
+  // but the SNAPSHOT's stored hashes for a branch-pointer fallback — a snapshot built at an
+  // older commit has that commit's node_modules, so matching the head's lockfiles would
+  // prove nothing (the checked-out files trivially match the head's own key parts).
+  let verifyParts: SnapshotKeyParts = input.keyParts;
+  let usedBranchFallback = false;
+  let fallbackUnverifiable = false;
   const entry = await input.registry.get(key);
   if (entry && (await input.provider.hasSnapshot(entry.snapshotId))) {
     snapshotId = entry.snapshotId;
@@ -230,7 +245,37 @@ export async function startSession(input: SessionStartInput): Promise<SessionSta
     );
     if (branchEntry && (await input.provider.hasSnapshot(branchEntry.snapshotId))) {
       snapshotId = branchEntry.snapshotId;
+      usedBranchFallback = true;
+      if (branchEntry.keyHashes) {
+        const { setupScriptHash: _headSetupScriptHash, ...headRest } = input.keyParts;
+        verifyParts =
+          branchEntry.keyHashes.setupScriptHash !== undefined
+            ? {
+                ...headRest,
+                lockfileHashes: branchEntry.keyHashes.lockfileHashes,
+                setupScriptHash: branchEntry.keyHashes.setupScriptHash,
+              }
+            : { ...headRest, lockfileHashes: branchEntry.keyHashes.lockfileHashes };
+      } else {
+        // A pre-T6 entry without stored hashes cannot prove freshness: take the slow path
+        // and let the refresh rebuild it with hashes.
+        fallbackUnverifiable = true;
+      }
     } else {
+      if (branchEntry) {
+        // Dead pointer: drop it (and its entry) so later starts stop probing a gone id,
+        // and journal the id so the sweeper deletes it if the probe lied.
+        const dropped = await input.registry.dropBranch(
+          input.keyParts.repo.toLowerCase(),
+          input.keyParts.branch,
+        );
+        const graceMs = input.deleteGraceMs ?? 24 * 60 * 60 * 1000;
+        if (dropped) {
+          await input.journal
+            ?.ensureDeletePending(dropped.snapshotId, Date.now() + graceMs, Date.now())
+            .catch(() => undefined);
+        }
+      }
       snapshotId = await build();
     }
   }
@@ -280,7 +325,17 @@ export async function startSession(input: SessionStartInput): Promise<SessionSta
     const fetchCheckoutMs = Date.now() - fetchAt;
 
     let slowPathMs: number | undefined;
-    const stale = !(await keyFilesMatch(box, input.keyParts)) || (await unknownLockfiles(box, input.keyParts));
+    // A t3.json that the head ADDED since the snapshot was built (the snapshot's stored
+    // hashes know none) means its setup scripts never ran: slow path.
+    const t3jsonAppeared =
+      usedBranchFallback &&
+      verifyParts.setupScriptHash === undefined &&
+      input.keyParts.setupScriptHash !== undefined;
+    const stale =
+      fallbackUnverifiable ||
+      t3jsonAppeared ||
+      !(await keyFilesMatch(box, verifyParts)) ||
+      (await unknownLockfiles(box, verifyParts));
     if (stale) {
       const slowAt = Date.now();
       for (const command of input.keyParts.install) {

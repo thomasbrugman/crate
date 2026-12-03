@@ -70,10 +70,22 @@ export interface SnapshotGroup {
   readonly providerAccount: string;
 }
 
+/**
+ * The lockfile and t3.json hashes of the commit the snapshot was BUILT at (T6). The per-branch
+ * fallback compares the checked-out head against THESE, never against the head's own key parts:
+ * a snapshot from an older commit has that commit's node_modules, so matching the head's
+ * lockfiles proves nothing.
+ */
+export interface SnapshotKeyHashes {
+  readonly lockfileHashes: Record<string, string>;
+  readonly setupScriptHash?: string;
+}
+
 export interface SnapshotEntry {
   readonly snapshotId: string;
   readonly createdAt: number;
   readonly group?: SnapshotGroup;
+  readonly keyHashes?: SnapshotKeyHashes;
 }
 
 interface RegistryData {
@@ -110,10 +122,12 @@ function parse(raw: string): RegistryData {
       throw new Error("bad entry shape");
     }
     const group = (entry as { group?: unknown }).group;
+    const keyHashes = (entry as { keyHashes?: unknown }).keyHashes;
     entries[key] = {
       snapshotId: entry.snapshotId,
       createdAt: entry.createdAt,
       ...(isGroup(group) ? { group } : {}),
+      ...(isKeyHashes(keyHashes) ? { keyHashes } : {}),
     };
   }
   const branches = Object.create(null) as Record<string, string>;
@@ -130,6 +144,22 @@ function parse(raw: string): RegistryData {
     }
   }
   return { version: 1, entries, branches };
+}
+
+function isKeyHashes(value: unknown): value is SnapshotKeyHashes {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const hashes = value as Record<string, unknown>;
+  if (typeof hashes.lockfileHashes !== "object" || hashes.lockfileHashes === null) {
+    return false;
+  }
+  for (const [path, hash] of Object.entries(hashes.lockfileHashes)) {
+    if (typeof path !== "string" || typeof hash !== "string") {
+      return false;
+    }
+  }
+  return hashes.setupScriptHash === undefined || typeof hashes.setupScriptHash === "string";
 }
 
 function isGroup(value: unknown): value is SnapshotGroup {
@@ -179,6 +209,29 @@ export class SnapshotRegistry {
       const data = await this.load();
       const key = data.branches[`${repo}#${branch}`];
       return key ? data.entries[key] : undefined;
+    });
+  }
+
+  /**
+   * Drop a branch pointer and the entry it aims at (T6): the provider no longer holds the
+   * snapshot, so keeping them would re-probe a dead id at every session start. Returns the
+   * dropped entry so the caller can journal the id.
+   */
+  dropBranch(repo: string, branch: string): Promise<SnapshotEntry | undefined> {
+    return this.withLock(async () => {
+      const data = await this.load();
+      const pointer = `${repo}#${branch}`;
+      const key = data.branches[pointer];
+      if (key === undefined) {
+        return undefined;
+      }
+      const entry = data.entries[key];
+      delete data.branches[pointer];
+      if (entry !== undefined) {
+        delete data.entries[key];
+      }
+      await this.save(data);
+      return entry;
     });
   }
 

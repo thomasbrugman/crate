@@ -22,6 +22,8 @@ export interface JournalRecord {
   readonly createdAt: number;
   /** For delete-pending: delete only at or after this timestamp (grace period). */
   readonly deleteAfter?: number;
+  /** Failed delete attempts; the sweeper caps retries and warns when the cap is reached. */
+  readonly attempts?: number;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -61,7 +63,9 @@ function parse(raw: string): JournalData {
         record.state !== "replaced" &&
         record.state !== "delete-pending") ||
       typeof record.createdAt !== "number" ||
-      (record.deleteAfter !== undefined && typeof record.deleteAfter !== "number")
+      (record.deleteAfter !== undefined && typeof record.deleteAfter !== "number") ||
+      (record.attempts !== undefined &&
+        (typeof record.attempts !== "number" || record.attempts < 0))
     ) {
       // Anything unrecognized is dropped, never passed to the delete API.
       continue;
@@ -71,6 +75,7 @@ function parse(raw: string): JournalData {
       state: record.state,
       createdAt: record.createdAt,
       ...(record.deleteAfter !== undefined ? { deleteAfter: record.deleteAfter } : {}),
+      ...(record.attempts !== undefined ? { attempts: record.attempts } : {}),
     };
   }
   return { version: 1, records };
@@ -144,6 +149,30 @@ export class SnapshotJournal {
         delete data.records[id];
         await this.save(data);
       }
+    });
+  }
+
+  /** Every record still in `building`: created but never swapped into the registry. */
+  async building(): Promise<JournalRecord[]> {
+    const records = await this.all();
+    return records.filter((record) => record.state === "building");
+  }
+
+  /**
+   * A delete failed: count the attempt and make the id due again immediately, so the next
+   * sweep retries. Returns the new attempt count.
+   */
+  recordDeleteFailure(id: string, now: number): Promise<number> {
+    return this.withLock(async () => {
+      const data = await this.load();
+      const record = data.records[id];
+      if (!record) {
+        throw new Error(`snapshot id ${id} is not journaled; refusing to count a failure`);
+      }
+      const attempts = (record.attempts ?? 0) + 1;
+      data.records[id] = { ...record, state: "delete-pending", deleteAfter: now, attempts };
+      await this.save(data);
+      return attempts;
     });
   }
 

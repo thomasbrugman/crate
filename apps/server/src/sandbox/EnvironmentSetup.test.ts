@@ -5,11 +5,13 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import {
+  MAX_DELETE_ATTEMPTS,
+  computeSetupKey,
   setupEnvironment,
   sweepSnapshots,
   type EnvironmentSetupInput,
 } from "./EnvironmentSetup.ts";
-import { SnapshotJournal } from "./SnapshotJournal.ts";
+import { SnapshotJournal, type JournalState } from "./SnapshotJournal.ts";
 import type { CrateBox, CrateSandboxProvider } from "./SandboxProvider.ts";
 import { SnapshotRegistry, type SnapshotKeyParts } from "./SnapshotRegistry.ts";
 
@@ -465,6 +467,169 @@ describe("T6 journal, force, retention and sweep", () => {
     };
     await sweepSnapshots(failProvider, journal);
     expect((await journal.all()).map((r) => r.id)).toEqual([laterId]);
+  });
+
+  it("a failed clone-snapshot delete keeps the id, due now, and the same run's sweep retries it", async () => {
+    const { provider, deleted } = uuidProvider();
+    let failedOnce = false;
+    const flaky: CrateSandboxProvider = {
+      ...provider,
+      deleteSnapshot: async (id) => {
+        if (!failedOnce) {
+          failedOnce = true;
+          throw new Error("api down");
+        }
+        deleted.push(id);
+      },
+    };
+    const registry = await registryIn();
+    const journal = await journalIn();
+    const result = await setupEnvironment(inputFor(flaky, registry, { journal }));
+    // The clone snapshot (the id that is NOT the result) was retried by the post-swap
+    // sweep and forgotten; only the ready final snapshot stays journaled.
+    expect(deleted).toHaveLength(1);
+    expect(deleted[0]).not.toBe(result.snapshotId);
+    expect((await journal.all()).map((r) => r.id)).toEqual([result.snapshotId]);
+  });
+
+  it("when journaling the final snapshot fails, the snapshot is deleted and nothing registers", async () => {
+    class FailSecondRecord extends SnapshotJournal {
+      private calls = 0;
+      override record(
+        id: string,
+        state: JournalState,
+        createdAt: number,
+        deleteAfter?: number,
+      ): Promise<void> {
+        this.calls++;
+        if (this.calls === 2) {
+          return Promise.reject(new Error("disk full"));
+        }
+        return super.record(id, state, createdAt, deleteAfter);
+      }
+    }
+    const dir = await mkdtemp(join(tmpdir(), "crate-journal-fail-"));
+    dirs.push(dir);
+    const journal = new FailSecondRecord(join(dir, "snapshots.journal.json"));
+    const { provider, deleted } = uuidProvider();
+    const registry = await registryIn();
+    const failure = await failureOf(() =>
+      setupEnvironment(inputFor(provider, registry, { journal })),
+    );
+    expect(failure.message).toBe("disk full");
+    // Both snapshots were deleted (the unrecorded final one right away, the clone one by
+    // the outer catch) and the journal holds nothing for them.
+    expect(deleted).toHaveLength(2);
+    expect(await journal.all()).toEqual([]);
+    expect(await registry.get(computeSetupKey(keyParts, "pnpm setup:project"))).toBeUndefined();
+  });
+
+  it("a failing markReady is non-fatal: the swapped snapshot stays registered and usable", async () => {
+    class FailMarkReady extends SnapshotJournal {
+      override markReady(): Promise<void> {
+        return Promise.reject(new Error("disk full"));
+      }
+    }
+    const dir = await mkdtemp(join(tmpdir(), "crate-journal-ready-"));
+    dirs.push(dir);
+    const journal = new FailMarkReady(join(dir, "snapshots.journal.json"));
+    const { provider } = uuidProvider();
+    const registry = await registryIn();
+    const warnings: string[] = [];
+    const original = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    };
+    let result;
+    try {
+      result = await setupEnvironment(inputFor(provider, registry, { journal }));
+    } finally {
+      console.warn = original;
+    }
+    expect(result.reused).toBe(false);
+    expect((await registry.get(result.key))?.snapshotId).toBe(result.snapshotId);
+    // The journal keeps the stale `building` state; the id is registry-referenced, so the
+    // sweep never collects it, and the warning says what happened.
+    expect(
+      (await journal.all()).find((r) => r.id === result.snapshotId)?.state,
+    ).toBe("building");
+    expect(warnings.some((line) => line.includes("mark the new snapshot ready"))).toBe(true);
+  });
+
+  it("the sweep collects crashed building records but keeps young and referenced ones", async () => {
+    const { provider, deleted } = uuidProvider();
+    const registry = await registryIn();
+    const journal = await journalIn();
+    const crashed = "00000000-0000-4000-8000-0000000000cc";
+    const young = "00000000-0000-4000-8000-0000000000dd";
+    const referenced = "00000000-0000-4000-8000-0000000000ee";
+    await journal.record(crashed, "building", Date.now() - 2 * 60 * 60 * 1000);
+    await journal.record(young, "building", Date.now());
+    await journal.record(referenced, "building", Date.now() - 2 * 60 * 60 * 1000);
+    await registry.set("some-key", { snapshotId: referenced, createdAt: 1 });
+    await sweepSnapshots(provider, journal, { registry });
+    expect(deleted).toEqual([crashed]);
+    expect((await journal.all()).map((r) => r.id).sort()).toEqual(
+      [referenced, young].sort(),
+    );
+  });
+
+  it("a not-found delete counts as success and is forgotten", async () => {
+    const { provider } = uuidProvider();
+    const journal = await journalIn();
+    const id = "00000000-0000-4000-8000-0000000000ff";
+    await journal.record(id, "delete-pending", 1, Date.now() - 1000);
+    const gone: CrateSandboxProvider = {
+      ...provider,
+      deleteSnapshot: async () => {
+        throw new Error("snapshot not found");
+      },
+    };
+    await sweepSnapshots(gone, journal);
+    expect(await journal.all()).toEqual([]);
+  });
+
+  it("a permanently failing delete is retried up to the cap, then warns and stops", async () => {
+    const { provider } = uuidProvider();
+    const journal = await journalIn();
+    const id = "00000000-0000-4000-8000-000000000011";
+    await journal.record(id, "delete-pending", 1, Date.now() - 1000);
+    let calls = 0;
+    const down: CrateSandboxProvider = {
+      ...provider,
+      deleteSnapshot: async () => {
+        calls++;
+        throw new Error("api down");
+      },
+    };
+    const warnings: string[] = [];
+    const original = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    };
+    try {
+      for (let i = 0; i < MAX_DELETE_ATTEMPTS + 2; i++) {
+        await sweepSnapshots(down, journal);
+      }
+    } finally {
+      console.warn = original;
+    }
+    expect(calls).toBe(MAX_DELETE_ATTEMPTS);
+    expect(warnings.some((line) => line.includes(id))).toBe(true);
+    expect((await journal.all()).find((r) => r.id === id)?.attempts).toBe(
+      MAX_DELETE_ATTEMPTS,
+    );
+  });
+
+  it("stores the build's key hashes in the registry entry for the branch fallback", async () => {
+    const { provider } = uuidProvider();
+    const registry = await registryIn();
+    const journal = await journalIn();
+    const result = await setupEnvironment(inputFor(provider, registry, { journal }));
+    expect((await registry.get(result.key))?.keyHashes).toEqual({
+      lockfileHashes: keyParts.lockfileHashes,
+      setupScriptHash: keyParts.setupScriptHash,
+    });
   });
 });
 

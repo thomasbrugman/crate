@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeUpstashProvider } from "./SandboxProvider.ts";
+import { isSnapshotId } from "./SnapshotJournal.ts";
 
 /**
  * Gated real-Box e2e (CRATE_UPSTASH_E2E=1). This file deliberately does NOT mock
@@ -49,6 +50,12 @@ describe("real Upstash Box pause/resume end to end (manual, costs three small Bo
         // NOTE: the sdk names every snapshot `sdk-v1-<size>-<uuid>` itself; the seam's
         // name only lives in the host-side registry.
         const snapshotId = await box1.snapshot("crate-e2e-pause");
+        // The journal records only UUID-shaped ids; if real Upstash ids ever differ, the
+        // first real build would fail AT record (and leak the snapshot). Fail loudly here.
+        expect(
+          isSnapshotId(snapshotId),
+          `real Upstash snapshot id ${JSON.stringify(snapshotId)} is not a UUID; isSnapshotId and the journal would refuse it`,
+        ).toBe(true);
         journaledSnapshots.push(snapshotId);
         await provider.deleteSnapshot(snapshotId);
         const stillAlive = await box1.run("echo alive");
@@ -83,6 +90,10 @@ describe("real Upstash Box pause/resume end to end (manual, costs three small Bo
           if (!autoSnapshotId) await new Promise((resolve) => setTimeout(resolve, 2000));
         }
         if (autoSnapshotId) {
+          expect(
+            isSnapshotId(autoSnapshotId),
+            `pause auto-snapshot id ${JSON.stringify(autoSnapshotId)} is not a UUID`,
+          ).toBe(true);
           // The auto-snapshot exists: it must contain the secrets (that is why the T6
           // idle policy destroys session boxes instead of pausing them).
           await handleAutoSnapshot(autoSnapshotId);
@@ -125,5 +136,42 @@ describe("real Upstash Box pause/resume end to end (manual, costs three small Bo
       expect(await listSnapshotIds()).toEqual(accountSnapshotsAtStart);
     },
     480_000,
+  );
+
+  it.runIf(process.env.CRATE_UPSTASH_E2E === "1")(
+    "a box restored from a snapshot keeps working after that snapshot is deleted",
+    async () => {
+      // T6's retention window and the 24 h delete grace delete snapshots while a box
+      // restored from them may still be running. This proves the restore is independent
+      // of the snapshot's continued existence. Costs two small Boxes.
+      const provider = makeUpstashProvider();
+      let snapshotId: string | undefined;
+      const box1 = await provider.create(undefined);
+      let box2: Awaited<ReturnType<typeof provider.create>> | undefined;
+      try {
+        await box1.run("printf marker-7f3c > /tmp/crate-restore-marker");
+        snapshotId = await box1.snapshot("crate-e2e-restore");
+        expect(
+          isSnapshotId(snapshotId),
+          `real Upstash snapshot id ${JSON.stringify(snapshotId)} is not a UUID`,
+        ).toBe(true);
+        box2 = await provider.fromSnapshot(snapshotId);
+        await provider.deleteSnapshot(snapshotId);
+        snapshotId = undefined; // deleted above; the finally must not delete it again
+        // The restored box still runs and still holds its files.
+        const alive = await box2.run("cat /tmp/crate-restore-marker");
+        expect(alive.ok).toBe(true);
+        expect(alive.stdout.trim()).toBe("marker-7f3c");
+        const again = await box2.run("echo still-alive");
+        expect(again.stdout.trim()).toBe("still-alive");
+      } finally {
+        await box1.destroy().catch(() => undefined);
+        await box2?.destroy().catch(() => undefined);
+        if (snapshotId) {
+          await provider.deleteSnapshot(snapshotId).catch(() => undefined);
+        }
+      }
+    },
+    240_000,
   );
 });

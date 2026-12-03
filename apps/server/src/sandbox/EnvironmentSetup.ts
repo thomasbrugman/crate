@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off nodeBuiltinImport:off
+// @effect-diagnostics globalDate:off nodeBuiltinImport:off globalConsole:off
 /**
  * Ticket T5: build a cached environment snapshot for a repo (design/T5-snapshot.md).
  *
@@ -356,8 +356,15 @@ async function setupEnvironmentInner(
   let cloneSnapshotId: string | undefined;
   const deleteCloneSnapshot = async () => {
     if (cloneSnapshotId) {
-      await input.provider.deleteSnapshot(cloneSnapshotId).catch(() => undefined);
-      await input.journal?.remove(cloneSnapshotId).catch(() => undefined);
+      try {
+        await input.provider.deleteSnapshot(cloneSnapshotId);
+        await input.journal?.remove(cloneSnapshotId).catch(() => undefined);
+      } catch {
+        // A failed delete must not forget the id: mark it due NOW so the next sweep retries.
+        await input.journal
+          ?.markDeletePending(cloneSnapshotId, Date.now())
+          .catch(() => undefined);
+      }
       cloneSnapshotId = undefined;
     }
   };
@@ -427,7 +434,25 @@ async function setupEnvironmentInner(
       }
       await cleanupBox(buildBox, BUILD_CLEANUP_COMMAND);
       snapshotId = await buildBox.snapshot(`${prefix}-${key.slice(0, 12)}`);
-      await input.journal?.record(snapshotId, "building", Date.now());
+      try {
+        await input.journal?.record(snapshotId, "building", Date.now());
+      } catch (cause) {
+        // An unrecorded snapshot must not exist: delete it now. If the delete also fails,
+        // journal the id due immediately (mark and retry at the next sweep); if even that
+        // fails, the warning carries the id so it can be deleted by hand. Never bulk.
+        try {
+          await input.provider.deleteSnapshot(snapshotId);
+        } catch {
+          await input.journal
+            ?.ensureDeletePending(snapshotId, Date.now(), Date.now())
+            .catch(() => {
+              console.warn(
+                `crate: snapshot ${snapshotId} could not be journaled or deleted; delete it by id manually`,
+              );
+            });
+        }
+        throw cause;
+      }
     } finally {
       await buildBox.destroy().catch(() => undefined);
     }
@@ -450,14 +475,34 @@ async function setupEnvironmentInner(
           provider: input.keyParts.provider,
           providerAccount: input.keyParts.providerAccount,
         },
+        keyHashes: {
+          lockfileHashes: input.keyParts.lockfileHashes,
+          ...(input.keyParts.setupScriptHash !== undefined
+            ? { setupScriptHash: input.keyParts.setupScriptHash }
+            : {}),
+        },
       });
     } catch (cause) {
       // The snapshot is unreachable without its registry entry: delete it rather than leak it.
-      await input.provider.deleteSnapshot(snapshotId).catch(() => undefined);
-      await input.journal?.remove(snapshotId).catch(() => undefined);
+      // A failed delete keeps the id, due NOW, so the next sweep retries.
+      try {
+        await input.provider.deleteSnapshot(snapshotId);
+        await input.journal?.remove(snapshotId).catch(() => undefined);
+      } catch {
+        await input.journal
+          ?.markDeletePending(snapshotId, Date.now())
+          .catch(() => undefined);
+      }
       throw cause;
     }
-    await input.journal?.markReady(snapshotId);
+    try {
+      await input.journal?.markReady(snapshotId);
+    } catch (cause) {
+      // The registry swap already happened, so the snapshot stays reachable and usable; only
+      // the journal state is stale (a registry-referenced `building` record is never swept).
+      // The next replace or retire transitions the id. Non-fatal.
+      console.warn("crate: the snapshot journal could not mark the new snapshot ready", cause);
+    }
 
     // Retention cap: keep the latest keepReady ready snapshots per group; overflow becomes
     // delete-pending with the same grace period.
@@ -486,7 +531,7 @@ async function setupEnvironmentInner(
         await input.registry.remove(overflow.key);
       }
       // Delete-after-swap sweep: only journaled ids whose grace period elapsed, one by one.
-      await sweepSnapshots(input.provider, input.journal);
+      await sweepSnapshots(input.provider, input.journal, { registry: input.registry });
     }
     return { key, snapshotId, reused: false };
   } catch (cause) {
@@ -495,22 +540,67 @@ async function setupEnvironmentInner(
   }
 }
 
+/** A `building` record this old never reached the registry: its build crashed before the swap. */
+export const DEFAULT_BUILDING_MAX_AGE_MS = 60 * 60 * 1000;
+
+/** Deletes are retried at every sweep; after this many failures, warn and stop retrying. */
+export const MAX_DELETE_ATTEMPTS = 5;
+
+/** The provider says the snapshot is already gone: that is a successful delete. */
+function isNotFound(cause: unknown): boolean {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return /not[ -]?found|404|does not exist/i.test(message);
+}
+
 /**
  * T6: delete every journaled snapshot whose grace period has elapsed, one recorded id at a
  * time. Never a list-and-delete over the provider account, never a hasSnapshot probe (on
- * Upstash that creates a throwaway Box per call). Failures stay journaled and retry at the
- * next sweep (server start and after every swap).
+ * Upstash that creates a throwaway Box per call). A failed delete stays journaled (due again
+ * immediately) and is retried at the next sweep, up to MAX_DELETE_ATTEMPTS, then a warning
+ * names the id for manual deletion. A snapshot the provider no longer has counts as deleted.
+ *
+ * With a registry, the sweep first collects `building` records older than
+ * DEFAULT_BUILDING_MAX_AGE_MS whose id no registry entry references: a crash between creating
+ * a snapshot and swapping the registry would otherwise journal them forever. They become
+ * delete-pending, due now, and leave through the same one-id-at-a-time path.
  */
 export async function sweepSnapshots(
   provider: CrateSandboxProvider,
   journal: SnapshotJournal,
+  options?: { registry?: SnapshotRegistry; buildingMaxAgeMs?: number },
 ): Promise<void> {
-  for (const record of await journal.due(Date.now())) {
+  const now = Date.now();
+  if (options?.registry) {
+    const bound = options.buildingMaxAgeMs ?? DEFAULT_BUILDING_MAX_AGE_MS;
+    const referenced = new Set(
+      (await options.registry.list()).map(({ entry }) => entry.snapshotId),
+    );
+    for (const record of await journal.building()) {
+      if (record.createdAt + bound <= now && !referenced.has(record.id)) {
+        await journal.markDeletePending(record.id, now).catch(() => undefined);
+      }
+    }
+  }
+  for (const record of await journal.due(now)) {
+    if ((record.attempts ?? 0) >= MAX_DELETE_ATTEMPTS) {
+      continue; // Already warned at the cap; manual deletion by id is the way out.
+    }
     try {
       await provider.deleteSnapshot(record.id);
       await journal.remove(record.id);
-    } catch {
-      // Stays journaled; the next sweep retries.
+    } catch (cause) {
+      if (isNotFound(cause)) {
+        await journal.remove(record.id).catch(() => undefined);
+        continue;
+      }
+      const attempts = await journal
+        .recordDeleteFailure(record.id, now)
+        .catch(() => (record.attempts ?? 0) + 1);
+      if (attempts >= MAX_DELETE_ATTEMPTS) {
+        console.warn(
+          `crate: snapshot ${record.id} could not be deleted after ${attempts} attempts; delete it by id manually`,
+        );
+      }
     }
   }
 }
