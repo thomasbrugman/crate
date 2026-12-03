@@ -265,13 +265,26 @@ export async function scanBoxForSecrets(
   const patterns = scanPatterns(values);
   await box.writeFile(SCAN_PATH, SCAN_SCRIPT);
   await box.writeFile(SCAN_PATTERNS_PATH, patterns);
-  await box.run(`chmod 600 ${SCAN_PATTERNS_PATH}`).catch(() => undefined);
+  const chmod = await box.run(`chmod 600 ${SCAN_PATTERNS_PATH}`);
+  if (!chmod.ok) {
+    await box.run(`rm -f ${SCAN_PATH} ${SCAN_PATTERNS_PATH}`).catch(() => undefined);
+    throw new Error("snapshot refused: the scan patterns file could not be protected");
+  }
   const extra = extraRoots.length > 0 ? `CRATE_SCAN_EXTRA_ROOTS=${sh(extraRoots.join(" "))} ` : "";
   const result = await box.run(`${extra}sh ${SCAN_PATH} ${SCAN_PATTERNS_PATH}`);
-  await box.run(`rm -f ${SCAN_PATH} ${SCAN_PATTERNS_PATH}`).catch(() => undefined);
+  // The patterns file holds the plain secret values: it MUST be gone before the snapshot.
+  // Check the removal and verify both paths are really absent; a leftover refuses the build.
+  const cleanup = await box.run(
+    `rm -f ${SCAN_PATH} ${SCAN_PATTERNS_PATH} && test ! -e ${SCAN_PATH} && test ! -e ${SCAN_PATTERNS_PATH}`,
+  );
   if (!result.ok) {
     throw new Error(
       `snapshot refused: ${result.stderr || "secret material found in the box filesystem"}`,
+    );
+  }
+  if (!cleanup.ok) {
+    throw new Error(
+      "snapshot refused: the scan patterns file could not be removed and it holds plain secret material",
     );
   }
 }
@@ -347,6 +360,9 @@ async function setupEnvironmentInner(
     const cloneBox = await input.provider.create(undefined);
     try {
       if (input.gitToken) {
+        // Pre-create under umask 077 so the file is never world-readable, not even between
+        // the agent's write and the chmod (the agent may replace the file on write).
+        await must(cloneBox.run(`umask 077; : > ${TOKEN_PATH}; chmod 600 ${TOKEN_PATH}`), "token file setup");
         await cloneBox.writeFile(TOKEN_PATH, input.gitToken);
         await must(cloneBox.run(`chmod 600 ${TOKEN_PATH}`), "token file setup");
         await cloneBox.writeFile(HELPER_PATH, CREDENTIAL_HELPER_SCRIPT);

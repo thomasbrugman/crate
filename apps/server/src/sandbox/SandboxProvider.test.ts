@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
-import { makeMemoryProvider } from "./SandboxProvider.ts";
+import { makeMemoryProvider, makeUpstashProvider } from "./SandboxProvider.ts";
+
+const deleteSnapshots = vi.fn(async (_options?: Record<string, unknown>) => ({}));
+vi.mock("@upstash/box", () => ({ Box: { deleteSnapshots } }));
 
 describe("CrateSandboxProvider (memory)", () => {
   it("runs a command, writes and reads a file through the seam", async () => {
@@ -114,5 +117,26 @@ describe("CrateSandboxProvider snapshots (memory)", () => {
     } finally {
       await restored.destroy();
     }
+  });
+});
+
+describe("makeUpstashProvider deleteSnapshot", () => {
+  it("deletes exactly the given snapshot id, never a bulk call", async () => {
+    deleteSnapshots.mockClear();
+    const provider = makeUpstashProvider();
+    await provider.deleteSnapshot("snap-123");
+    expect(deleteSnapshots).toHaveBeenCalledTimes(1);
+    const arg = deleteSnapshots.mock.calls[0]?.[0] ?? {};
+    expect(arg.snapshotIds).toEqual(["snap-123"]);
+    // No key may ever turn this into an all-snapshots delete.
+    expect(Object.keys(arg).filter((key) => key !== "apiKey")).toEqual(["snapshotIds"]);
+  });
+
+  it("refuses an empty or blank id without calling the API", async () => {
+    deleteSnapshots.mockClear();
+    const provider = makeUpstashProvider();
+    await expect(provider.deleteSnapshot("")).rejects.toThrow(/non-empty/);
+    await expect(provider.deleteSnapshot("   ")).rejects.toThrow(/non-empty/);
+    expect(deleteSnapshots).not.toHaveBeenCalled();
   });
 });

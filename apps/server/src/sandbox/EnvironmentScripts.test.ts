@@ -216,6 +216,28 @@ describe("scan script (real execution in a temp dir)", () => {
     // An empty record is a no-op (nothing secret was ever in the box).
     await scanBoxForSecrets(fakeBox, {});
   });
+
+  it("scanBoxForSecrets refuses the snapshot when the patterns file cannot be removed", async () => {
+    const fakeBox = {
+      start: async () => {
+        throw new Error("unused");
+      },
+      preview: async () => ({ url: "", headers: {} }),
+      run: async (command: string) =>
+        command.includes("rm -f")
+          ? { ok: false, stdout: "", stderr: "rm: cannot remove: Device busy" }
+          : { ok: true, stdout: "", stderr: "" },
+      writeFile: async () => undefined,
+      readFile: async () => "",
+      snapshot: async () => "s",
+      destroy: async () => undefined,
+    };
+    // The scan itself passed, but the patterns file holds plain secret values: a leftover
+    // must refuse the snapshot just as loudly as a leak.
+    await expect(scanBoxForSecrets(fakeBox, { SCAN_ME: "x" })).rejects.toThrow(
+      /could not be removed/,
+    );
+  });
 });
 
 describe("real Upstash Box end to end (manual, costs a small Box)", () => {
@@ -250,8 +272,9 @@ describe("real Upstash Box end to end (manual, costs a small Box)", () => {
         await scanBoxForSecrets(restored, { SCAN_ME: marker });
       } finally {
         await restored.destroy().catch(() => undefined);
+        // The snapshot must go even when an assertion above fails: Upstash keeps it forever.
+        await provider.deleteSnapshot(snapshotId).catch(() => undefined);
       }
-      await provider.deleteSnapshot(snapshotId);
       // Deletion can be eventually consistent: poll briefly.
       let gone = false;
       for (let attempt = 0; attempt < 10 && !gone; attempt++) {

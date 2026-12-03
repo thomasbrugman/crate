@@ -226,6 +226,10 @@ export function makeUpstashProvider(): CrateSandboxProvider {
       }
     },
     deleteSnapshot: async (id) => {
+      if (typeof id !== "string" || id.trim() === "") {
+        // Deleting EVERY snapshot is one omitted field away at this API; never allow it.
+        throw new Error("deleteSnapshot needs a non-empty snapshot id");
+      }
       // The sandbox-sdk's upstash provider has no snapshot-delete capability (its
       // deleteSnapshot is undefined, so a `?.` call would silently no-op). Upstash keeps
       // snapshots until they are explicitly deleted, so call @upstash/box directly.
