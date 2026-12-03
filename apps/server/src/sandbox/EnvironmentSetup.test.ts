@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -344,6 +344,9 @@ describe("T6 journal, force, retention and sweep", () => {
         throw new Error("the crate server must never start in a setup box");
       },
       preview: async () => ({ url: "", headers: {} }),
+      paused: false,
+      pause: async () => undefined,
+      resume: async () => undefined,
       run: async (command) => {
         if (command.includes("sha256sum") && command.includes("pnpm-lock.yaml")) {
           return { ok: true, stdout: "lockhash  pnpm-lock.yaml\n", stderr: "" };

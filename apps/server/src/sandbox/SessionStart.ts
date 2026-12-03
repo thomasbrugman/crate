@@ -69,6 +69,12 @@ export interface SessionStartInput {
    */
   readonly setupScript?: string;
   readonly readyTimeoutMs?: number;
+  /**
+   * T6: called (fire-and-forget) when the checkout no longer matches the snapshot key.
+   * The consumer recomputes the key parts for the branch's CURRENT head and starts a
+   * background rebuild (setupEnvironment); the session itself is already running.
+   */
+  readonly onStale?: () => void;
 }
 
 export interface SessionStartTimings {
@@ -215,7 +221,18 @@ export async function startSession(input: SessionStartInput): Promise<SessionSta
     if (entry) {
       await input.registry.remove(key);
     }
-    snapshotId = await build();
+    // T6 per-branch pointer: on an exact-key miss, start from the branch's latest ready
+    // snapshot and take the slow path for what changed, instead of a full build. The
+    // commit SHA in the key makes every push a new key; the pointer keeps starts fast.
+    const branchEntry = await input.registry.resolveBranch(
+      input.keyParts.repo.toLowerCase(),
+      input.keyParts.branch,
+    );
+    if (branchEntry && (await input.provider.hasSnapshot(branchEntry.snapshotId))) {
+      snapshotId = branchEntry.snapshotId;
+    } else {
+      snapshotId = await build();
+    }
   }
 
   const boxAt = Date.now();
@@ -275,6 +292,15 @@ export async function startSession(input: SessionStartInput): Promise<SessionSta
         await mustRun(box, `cd ${sh(workdir)} && ${command}`, "setup script");
       }
       slowPathMs = Date.now() - slowAt;
+      // T6 consumes the stale report: a background rebuild for the branch's current head.
+      // Fire-and-forget: the session is already running and must not wait on it.
+      if (input.onStale) {
+        try {
+          input.onStale();
+        } catch {
+          // A consumer bug must never break a session start.
+        }
+      }
     }
 
     const serverAt = Date.now();

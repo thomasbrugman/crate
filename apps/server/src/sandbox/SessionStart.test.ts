@@ -351,3 +351,80 @@ describe("startSession", () => {
     expect(state.destroyed).toBe(1);
   });
 });
+
+describe("T6 per-branch fallback and stale report", () => {
+  const group = {
+    repo: "acme/app",
+    branch: "main",
+    provider: "fake",
+    providerAccount: "acct-1",
+  };
+
+  it("on an exact-key miss, starts from the branch's latest ready snapshot", async () => {
+    const { provider, log } = recordingProvider();
+    const registry = await registryIn();
+    // Only a branch pointer exists: no entry under the exact key.
+    await registry.set("other-key", {
+      snapshotId: "branch-snap",
+      createdAt: 1,
+      group,
+    });
+    let built = 0;
+    const result = await startSession(
+      inputFor(provider, registry, {
+        buildSnapshot: async () => {
+          built++;
+          return { snapshotId: "built-snap" };
+        },
+      }),
+    );
+    expect(result.snapshotId).toBe("branch-snap");
+    expect(result.builtSnapshot).toBe(false);
+    expect(built).toBe(0);
+    expect(log.some((line) => line.includes("fromSnapshot:branch-snap:"))).toBe(true);
+    await result.environment.stop();
+  });
+
+  it("builds when neither the exact key nor the branch pointer has a usable snapshot", async () => {
+    const { provider } = recordingProvider({ hasSnapshots: false });
+    const registry = await registryIn();
+    await registry.set("other-key", { snapshotId: "branch-snap", createdAt: 1, group });
+    const result = await startSession(inputFor(provider, registry));
+    expect(result.snapshotId).toBe("built-snap");
+    expect(result.builtSnapshot).toBe(true);
+    await result.environment.stop();
+  });
+
+  it("reports stale through onStale (fire-and-forget) and never through a throw", async () => {
+    const { provider } = recordingProvider({ lockContents: "changed-lockfile" });
+    const registry = await registryIn();
+    let staleCalls = 0;
+    const result = await startSession(
+      inputFor(provider, registry, {
+        onStale: () => {
+          staleCalls++;
+          throw new Error("consumer bug");
+        },
+      }),
+    );
+    expect(result.stale).toBe(true);
+    expect(staleCalls).toBe(1);
+    await result.environment.stop();
+  });
+
+  it("does not call onStale when the checkout matches the key", async () => {
+    const { provider } = recordingProvider();
+    const registry = await registryIn();
+    let staleCalls = 0;
+    const result = await startSession(
+      inputFor(provider, registry, {
+        onStale: () => {
+          staleCalls++;
+        },
+      }),
+    );
+    expect(result.stale).toBe(false);
+    expect(staleCalls).toBe(0);
+    await result.environment.stop();
+  });
+});
