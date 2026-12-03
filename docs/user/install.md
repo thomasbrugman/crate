@@ -1,10 +1,10 @@
-# Install T3 Code
+# Install crate
 
-T3 Code runs coding agents on your computer (or server) and lets you control them from the desktop app, web app, or mobile app. Install T3 Code on the machine where your agents will run first.
+crate runs coding agents on your computer (or server) and lets you control them from the desktop app, web app, or mobile app. Install crate on the machine where your agents will run first.
 
 ## Requirements
 
-You need at least one installed, authenticated coding agent (provider) before starting a thread. You can launch T3 Code first and set up providers from the [Welcome page](./welcome-page.md) or **Settings → Providers**.
+You need at least one installed, authenticated coding agent (provider) before starting a thread. You can launch crate first and set up providers from the [Welcome page](./welcome-page.md) or **Settings → Providers**.
 
 ## Command line
 
@@ -25,14 +25,14 @@ Set `T3CODE_CHANNEL=nightly` for nightly builds or `T3CODE_VERSION=<ver>` to pin
 | Task                          | Command                                                                 |
 | ----------------------------- | ----------------------------------------------------------------------- |
 | Start server and open web app | `t3` (or `t3 ./my-project`)                                             |
-| Start server without browser  | `t3 serve`                                                              |
-| Set up remote access          | `t3 up` ([Remote access](./remote-access.md))                           |
-| Run in the background         | `t3 service install` ([Background service](./background-service.md))    |
-| Update                        | `t3 update`                                                             |
-| Reclaim database space        | `t3 doctor` ([Details](./background-service.md#reclaim-database-space)) |
+| Start server without browser  | `crate serve`                                                              |
+| Set up remote access          | `crate up` ([Remote access](./remote-access.md))                           |
+| Run in the background         | `crate service install` ([Background service](./background-service.md))    |
+| Update                        | `crate update`                                                             |
+| Reclaim database space        | `crate doctor` ([Details](./background-service.md#reclaim-database-space)) |
 | Uninstall                     | `t3 uninstall`                                                          |
 
-If `t3` reports a server is already running, connect with `t3 pair` or pass a separate `--base-dir`. Run `t3 --help` for all commands.
+If `t3` reports a server is already running, connect with `crate pair` or pass a separate `--base-dir`. Run `t3 --help` for all commands.
 
 ### Intel Macs
 
@@ -67,7 +67,7 @@ The desktop app bundles `t3` and sets it up on first launch (manage anytime unde
 
 ### Windows Subsystem for Linux
 
-Select a WSL distro in **Settings → Sharing & access** to run agents and projects inside WSL (install provider CLIs inside that distro). T3 Code manages its own server runtime inside WSL automatically.
+Select a WSL distro in **Settings → Sharing & access** to run agents and projects inside WSL (install provider CLIs inside that distro). crate manages its own server runtime inside WSL automatically.
 
 ## Mobile app
 
@@ -100,10 +100,10 @@ Open **Settings → Providers** (web or desktop), select the environment, and en
 
 ### Provider check timeouts
 
-If a working CLI times out during T3 Code's readiness check, increase its probe deadline (in milliseconds) in the server's environment (or systemd override / `service.env`) and restart:
+If a working CLI times out during crate's readiness check, increase its probe deadline (in milliseconds) in the server's environment (or systemd override / `service.env`) and restart:
 
 ```bash
-T3CODE_CODEX_PROBE_TIMEOUT_MS=60000 T3CODE_CLAUDE_PROBE_TIMEOUT_MS=60000 t3 serve
+T3CODE_CODEX_PROBE_TIMEOUT_MS=60000 T3CODE_CLAUDE_PROBE_TIMEOUT_MS=60000 crate serve
 ```
 
 | Provider     | Environment variable                   |
@@ -122,8 +122,8 @@ T3CODE_CODEX_PROBE_TIMEOUT_MS=60000 T3CODE_CLAUDE_PROBE_TIMEOUT_MS=60000 t3 serv
 
 ## Next steps
 
-- [User guide index](./README.md): overview of how T3 Code works.
+- [User guide index](./README.md): overview of how crate works.
 - [Working with threads](./thread-sidebar.md): start tasks and organize parallel work.
 - [Permission modes](./permission-modes.md): control when agents ask before acting.
 - [Remote access](./remote-access.md): connect from another device.
-- [Updating T3 Code](./updating.md): keep apps, servers, and providers up to date.
+- [Updating crate](./updating.md): keep apps, servers, and providers up to date.
