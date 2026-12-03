@@ -32,8 +32,8 @@ The crate server is installed in the build Box but never started there or in the
 
 ## Seam changes (SandboxProvider.ts)
 - `CrateBox.snapshot(name)` -> snapshot id; `CrateSandboxProvider.fromSnapshot(id)` -> a new `CrateBox`.
-- The Upstash wrapper maps these to the sandbox-sdk snapshot capability: `sandbox.snapshot({ name })` and `createSandbox(provider, { from: id })` (capabilities of the Upstash provider in @opencoredev/sandbox-sdk 1.4.0, backed by `Box.snapshot`/`Box.fromSnapshot` in @upstash/box 0.7.9).
-- The sandbox-sdk memory provider has no snapshot capability (only `network-policy`), so crate's test provider implements snapshots at the seam: it copies its in-memory filesystem into a named slot and hands out new Boxes from a copy. Every service test stays in-process.
+- The Upstash wrapper maps these to the sandbox-sdk snapshot capability: `sandbox.snapshot()` (the capability takes no name; the registry maps snapshot keys to the returned ids) and `createSandbox(provider, { from: id })` (capabilities of the Upstash provider in @opencoredev/sandbox-sdk 1.4.0, backed by `Box.snapshot`/`Box.fromSnapshot` in @upstash/box 0.7.9). Verified in code: the sandbox-sdk memory provider has no snapshot capability, so the test provider implements snapshots at the seam.
+- The test provider's seam-level snapshot copies the box's files into a named slot and seeds new Boxes from a copy. Every service test stays in-process.
 
 ## PRs
 1. Seam + test provider: `snapshot` and `fromSnapshot`, unit tests.

@@ -42,6 +42,11 @@ export interface CrateBox {
   run(command: string): Promise<CrateRunResult>;
   writeFile(path: string, contents: string): Promise<void>;
   readFile(path: string): Promise<string>;
+  /**
+   * Save the box state as a named snapshot and return its id. Take a snapshot only with no
+   * process running: a running secret process still holds its values on disk (T3-secrets-in-box).
+   */
+  snapshot(name: string): Promise<string>;
   /** Stop and delete the box. */
   destroy(): Promise<void>;
 }
@@ -58,11 +63,19 @@ export interface CrateCreateOptions {
 export interface CrateSandboxProvider {
   readonly name: string;
   create(options?: CrateCreateOptions): Promise<CrateBox>;
+  /**
+   * Create a new box from a snapshot id returned by `CrateBox.snapshot`. Session secrets for the
+   * new box go in `options`, exactly as with `create`.
+   */
+  fromSnapshot(id: string, options?: CrateCreateOptions): Promise<CrateBox>;
 }
 
 type SdkBox = Awaited<ReturnType<typeof createSandbox>>;
 
-function wrapBox(box: SdkBox): CrateBox {
+/** Native snapshot support of the underlying SDK box, or a seam-level equivalent. */
+type SnapshotFn = (name: string) => Promise<string>;
+
+function wrapBox(box: SdkBox, snapshot: SnapshotFn): CrateBox {
   return {
     async start(command, options = {}) {
       const handle = await box.start(command, {
@@ -93,28 +106,86 @@ function wrapBox(box: SdkBox): CrateBox {
       const data = await box.files.read(path);
       return typeof data === "string" ? data : new TextDecoder().decode(data);
     },
+    snapshot,
     destroy: () => box.destroy(),
   };
 }
 
-/** In-process fake sandbox, for tests. */
+/**
+ * In-process fake sandbox, for tests. The sandbox-sdk memory provider has no snapshot
+ * capability, so snapshots are implemented at the seam: `snapshot` copies the box's files into
+ * a named slot and `fromSnapshot` seeds a new box from a copy. Two boxes from one snapshot are
+ * fully independent.
+ */
 export function makeMemoryProvider(): CrateSandboxProvider {
+  const snapshots = new Map<string, Map<string, Uint8Array>>();
+  let nextSnapshot = 1;
+
+  const createBox = async (
+    options?: CrateCreateOptions,
+    seed?: Map<string, Uint8Array>,
+  ): Promise<CrateBox> => {
+    const sdkBox = await createSandbox(
+      memory(),
+      options?.secrets ? { secrets: options.secrets } : {},
+    );
+    if (seed) {
+      for (const [path, data] of seed) {
+        await sdkBox.files.write(path, data);
+      }
+    }
+    const dumpFiles = async () => {
+      const files = new Map<string, Uint8Array>();
+      const walk = async (dir: string): Promise<void> => {
+        for (const entry of await sdkBox.files.list(dir)) {
+          if (entry.type === "directory") {
+            await walk(entry.path);
+          } else {
+            const data = await sdkBox.files.read(entry.path);
+            files.set(entry.path, typeof data === "string" ? new TextEncoder().encode(data) : data);
+          }
+        }
+      };
+      // A box that never had a file written has no root node yet; that is an empty snapshot.
+      await walk("/").catch(() => undefined);
+      return files;
+    };
+    return wrapBox(sdkBox, async (name) => {
+      const id = `memory-snapshot-${nextSnapshot++}-${name}`;
+      snapshots.set(id, await dumpFiles());
+      return id;
+    });
+  };
+
   return {
     name: "memory",
-    create: async (options) =>
-      wrapBox(await createSandbox(memory(), options?.secrets ? { secrets: options.secrets } : {})),
+    create: (options) => createBox(options),
+    fromSnapshot: async (id, options) => {
+      const seed = snapshots.get(id);
+      if (!seed) {
+        throw new Error(`unknown snapshot: ${id}`);
+      }
+      return createBox(options, seed);
+    },
   };
 }
 
 /** Upstash Box, the first real provider. Reads UPSTASH_BOX_API_KEY from the environment. */
 export function makeUpstashProvider(): CrateSandboxProvider {
+  const createWith = async (input: { from?: string; secrets?: Record<string, string> }) => {
+    const { upstash } = await import("@opencoredev/sandbox-sdk/upstash");
+    const sdkBox = await createSandbox(upstash(), {
+      ...(input.from ? { from: input.from } : {}),
+      ...(input.secrets ? { secrets: input.secrets } : {}),
+    });
+    // The sandbox-sdk snapshot capability takes no name; the seam keeps `name` for the
+    // host-side snapshot registry (T5), which maps snapshot keys to the returned ids.
+    return wrapBox(sdkBox, async (_name) => (await sdkBox.snapshot()).id);
+  };
   return {
     name: "upstash",
-    create: async (options) => {
-      const { upstash } = await import("@opencoredev/sandbox-sdk/upstash");
-      return wrapBox(
-        await createSandbox(upstash(), options?.secrets ? { secrets: options.secrets } : {}),
-      );
-    },
+    create: (options) => createWith({ ...(options?.secrets ? { secrets: options.secrets } : {}) }),
+    fromSnapshot: (id, options) =>
+      createWith({ from: id, ...(options?.secrets ? { secrets: options.secrets } : {}) }),
   };
 }

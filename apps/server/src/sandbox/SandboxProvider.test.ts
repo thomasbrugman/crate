@@ -55,3 +55,64 @@ describe("CrateSandboxProvider secrets (memory)", () => {
     }
   });
 });
+
+describe("CrateSandboxProvider snapshots (memory)", () => {
+  it("restores files from a snapshot into a new, independent box", async () => {
+    const provider = makeMemoryProvider();
+    const box = await provider.create();
+    await box.writeFile("repo/app.txt", "built\n");
+    const id = await box.snapshot("repo-setup");
+    await box.writeFile("repo/app.txt", "changed after the snapshot\n");
+    const restored = await provider.fromSnapshot(id);
+    try {
+      expect(await restored.readFile("repo/app.txt")).toBe("built\n");
+      await restored.writeFile("repo/app.txt", "edited in the restored box\n");
+      const second = await provider.fromSnapshot(id);
+      try {
+        expect(await second.readFile("repo/app.txt")).toBe("built\n");
+      } finally {
+        await second.destroy();
+      }
+    } finally {
+      await box.destroy();
+      await restored.destroy();
+    }
+  });
+
+  it("snapshots an empty box", async () => {
+    const provider = makeMemoryProvider();
+    const box = await provider.create();
+    const id = await box.snapshot("empty");
+    await box.destroy();
+    const restored = await provider.fromSnapshot(id);
+    try {
+      const result = await restored.run("echo alive");
+      expect(result.ok).toBe(true);
+    } finally {
+      await restored.destroy();
+    }
+  });
+
+  it("rejects an unknown snapshot id", async () => {
+    await expect(makeMemoryProvider().fromSnapshot("no-such-snapshot")).rejects.toThrow(
+      /unknown snapshot/,
+    );
+  });
+
+  it("hands secrets to a box created from a snapshot", async () => {
+    const provider = makeMemoryProvider();
+    const box = await provider.create();
+    const id = await box.snapshot("with-secrets");
+    await box.destroy();
+    const restored = await provider.fromSnapshot(id, {
+      secrets: { MY_KEY: "s3cr3t-value-123456" },
+    });
+    try {
+      const result = await restored.run("echo key=$MY_KEY");
+      expect(result.stdout).not.toContain("s3cr3t-value-123456");
+      expect(result.stdout).toContain("[REDACTED]");
+    } finally {
+      await restored.destroy();
+    }
+  });
+});

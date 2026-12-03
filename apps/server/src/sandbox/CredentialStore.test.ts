@@ -235,6 +235,7 @@ it.effect("session secrets reach the box as SDK secrets only, never env or the s
         run: async () => ({ ok: true, stdout: "", stderr: "" }),
         writeFile: async () => undefined,
         readFile: async () => "",
+        snapshot: async (name) => `snap-${name}`,
         destroy: async () => undefined,
       };
       const provider: CrateSandboxProvider = {
@@ -243,6 +244,7 @@ it.effect("session secrets reach the box as SDK secrets only, never env or the s
           created.push(options);
           return box;
         },
+        fromSnapshot: async () => box,
       };
       yield* Effect.promise(() => startBoxEnvironment({ provider, serverCommand: "crate serve", secrets }));
       assert.deepStrictEqual(created, [{ secrets: { ANTHROPIC_API_KEY: SECRET } }]);

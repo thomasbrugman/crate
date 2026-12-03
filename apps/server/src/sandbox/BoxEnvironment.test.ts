@@ -32,6 +32,7 @@ function fakeProvider(
     run: async () => ({ ok: true, stdout: "", stderr: "" }),
     writeFile: async () => undefined,
     readFile: async () => "",
+    snapshot: async (name) => `snap-${name}`,
     destroy: async () => {
       log.destroyed++;
       if (opts.failDestroy) throw new Error("destroy failed");
@@ -43,6 +44,7 @@ function fakeProvider(
       log.created.push(options);
       return box;
     },
+    fromSnapshot: async () => box,
   };
   return { provider, log };
 }
