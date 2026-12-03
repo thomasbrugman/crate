@@ -1,16 +1,37 @@
 # T6: Snapshot refresh and Box lifetime
 
 Ticket: `docs/crate/TICKETS.md` T6. Builds on T5 (snapshot registry, setup pipeline, session
-start) and the T16 gateway. This is the design; implementation lands in three PRs (see PRs).
+start) and the T16 gateway. This is the design; implementation lands in four PRs (see PRs).
 
 ## What T6 adds
 
 1. **Refresh.** Rebuild the environment snapshot when it is stale or on demand, in the
    background, never blocking a session.
-2. **Garbage collection.** Delete the snapshots a rebuild replaces. Upstash keeps snapshots
-   until explicitly deleted, so every replaced snapshot is cost and clutter until we delete it.
-3. **Box lifetime.** Pause idle session Boxes (30 min default, configurable), list running
-   Boxes in the UI, stop a Box explicitly.
+2. **Garbage collection.** Delete the snapshots crate replaces, with a journal, a grace
+   period and a retention cap. Upstash keeps snapshots until explicitly deleted and bills
+   snapshot storage ($0.10/GB/month on pay-as-you-go), so uncollected snapshots are real cost.
+3. **Box lifetime.** Survive provider auto-pause (restart the crate server on resume), an
+   optional crate-side idle pause, and a running-Box list with a stop button.
+
+## Verified Upstash platform facts
+
+From the Upstash Box docs and pricing/FAQ pages (docs/box/overall/how-it-works,
+upstash.com/pricing/box, upstash.com/box FAQ, checked December 3, 2026), plus crate's own
+real-Box e2e (T5 PR4):
+
+- **Billing is active-CPU-only.** An idle box costs nothing in CPU; paused boxes do not
+  accrue CPU charges. Storage, INCLUDING SNAPSHOTS, is billed per GB-month on paid plans.
+- **Auto-pause exists.** A standard box with no active commands pauses itself: after 1 hour
+  idle on the free plan, 6 hours on paid plans. `keepAlive` disables pause entirely (and is
+  unavailable on the free plan).
+- **Pause stops processes.** The filesystem and environment survive; running processes do
+  not. A paused box WAKES ON ITS OWN when a new request arrives (cold-start style, ~0.4 s),
+  and resume re-runs the box's init command — but the sandbox SDK already owns `initCommand`
+  on durable Boxes (it invalidates restored process records), so crate cannot use it to
+  restart its server.
+- **Snapshots and Boxes are independent.** A snapshot survives its source Box being deleted
+  (Upstash blog walkthrough); a Box created from a snapshot is a full clone.
+- **A snapshot persists its source Box's creation-time environment** (crate e2e, T5 PR4).
 
 ## Refresh
 
@@ -21,80 +42,100 @@ builds per registry and swaps the registry entry atomically):
   the session takes the slow path (install + setup in its own Box) and reports `stale`. T6
   consumes that report: recompute the key parts for the branch's CURRENT head and start a
   background rebuild. The session is already running; the rebuild only affects later sessions.
-- **Key change.** The branch moved or a lockfile changed: the new key simply misses the
-  registry and the next session start builds (T5 behavior). No extra work here.
-- **Manual refresh.** A host action (`crate` CLI subcommand and a settings UI button, same
-  endpoint) that force-rebuilds for the current branch head even when the key matches, for
-  when the cached environment itself rotted (apt caches, toolchain). Same build, same swap.
+- **Key change.** The branch moved or a lockfile changed: the new key misses the registry and
+  the next session start builds (T5 behavior).
+- **Manual refresh.** A host action with a **force flag**: rebuild for the current branch head
+  even when the key matches (rotted apt caches, toolchain). Without force, a matching ready
+  entry is reused. Same build, same swap.
 
-Rules carried from T5, unchanged:
+**Per-branch pointer.** The registry gains a `branches` map: `repo#branch` → the latest READY
+snapshot key for that branch. Session start resolves the exact key first; on a miss it starts
+from the branch's latest ready snapshot and takes the slow path for what changed, instead of
+blocking on a full build from scratch. Because the key contains the commit SHA, every push
+makes a new key; the pointer is what keeps session starts fast between refreshes.
 
-- A rebuild never snapshots a session Box. Session Boxes hold session secrets in their
-  creation env and Box snapshots persist creation env into every restore (verified on a real
-  Upstash Box, see T5-snapshot.md). Only the clone Box (token in a /tmp file, scanned before
-  snapshot) and the build Box (no secrets) are snapshotted.
-- Atomic swap stands: the new snapshot is registered only when it is fully built; sessions
-  never see a half-built snapshot. A failed refresh leaves the old entry untouched and is
-  logged with the reason; it retries on the next trigger, never on a timer of its own.
+Rules carried from T5, unchanged: a rebuild never snapshots a session Box (creation env holds
+session secrets and persists into snapshots — verified in T5 PR4); atomic swap stands (the
+new snapshot is registered only when fully built); a failed refresh leaves the old entry
+untouched, is logged with the reason, and retries on the next trigger, never on its own timer.
 
 ## Garbage collection
 
-- On a successful swap, the replaced snapshot id moves to a **pending-deletes** file next to
-  the registry (`snapshots.pending-deletes.json`, same directory, same atomic-write discipline
-  as the registry). A sweeper deletes each listed id through `provider.deleteSnapshot` and
-  removes it from the file; failures stay listed and are retried at server start and after
-  every successful swap. Deleting after the swap (not before) keeps a session that just read
-  the old entry startable.
-- **Crate only ever deletes snapshot ids it created and recorded itself** — from the pending-
-  deletes file or the registry. Never a list-and-delete sweep over the Upstash account: other
-  snapshots on the account are the user's own, and the delete API treats a malformed request
-  as delete-all. `deleteSnapshot` already refuses blank ids.
-- No time-based expiry for now: snapshots are keyed by content, a still-referenced snapshot is
-  cheap, and `hasSnapshot` probes cost a throwaway Box each on Upstash. A TTL can be added
-  later behind `CRATE_SNAPSHOT_TTL_DAYS` if storage ever matters.
+**Journal, not memory.** One `snapshots.journal.json` next to the registry, same atomic-write
+and corrupt-aside discipline as the registry (a corrupt journal moves to
+`<path>.corrupt-<timestamp>` and GC continues empty; ids are validated on read: Upstash
+snapshot ids are UUIDs, anything else is dropped from the journal, never passed to the API).
+
+- **Every snapshot id is journaled the moment it is created** — the clone snapshot (S1) and
+  the final snapshot (S2) alike — with its state: `building`, `ready`, `replaced`,
+  `delete-pending`. A crash anywhere leaves the id in the journal, so no snapshot ever
+  becomes an unrecorded orphan.
+- **Intent before the swap.** Before the registry swap, the journal records the NEW id as
+  ready-intent and the OLD id as `delete-pending` with a `deleteAfter` timestamp. The swap
+  itself stays atomic on the registry; the journal is what makes the delete crash-safe.
+- **Grace period.** A replaced snapshot is deleted only after
+  `CRATE_SNAPSHOT_DELETE_GRACE_HOURS` (default 24): a session that read the old entry just
+  before the swap must be able to finish starting from it. (Boxes are independent clones once
+  created — see platform facts — so a started session is safe either way; the grace period is
+  for the read-then-build race, and the pause/resume e2e verifies a running Box survives its
+  snapshot being deleted.)
+- **Retention cap.** Keep the latest `CRATE_SNAPSHOT_KEEP` (default 3) READY snapshots per
+  repo+branch+provider+account. The commit SHA in the key makes a new snapshot per push, so
+  without a cap every push costs storage forever. Overflow entries become `delete-pending`
+  with the same grace period.
+- **The sweeper only ever deletes ids from the journal** — crate-created, crate-recorded.
+  Never a list-and-delete over the Upstash account (other snapshots on the account are the
+  user's own, and the delete API treats a malformed request as delete-all).
+  `deleteSnapshot` already refuses blank ids. The sweeper never calls `hasSnapshot`: on
+  Upstash that probe creates a throwaway Box per call — far too costly for a periodic sweep.
+  Delete failures stay journaled and retry at server start and after every swap.
 
 ## Box lifetime
 
-New host-side **BoxLifecycle** service. It owns a registry of live session Boxes
-(session/thread id → box handle, repo, branch, createdAt, lastActivity, state) and a sweeper
-on a 1-minute tick:
+**Re-evaluation of crate-side idle pause.** The original rationale was cost, but the platform
+facts remove it: idle CPU bills nothing and Upstash auto-pauses after 1–6 hours regardless of
+anything crate does. So crate does NOT pause Boxes by default. `CRATE_IDLE_PAUSE_MINUTES`
+(default 0 = off, renamed from the earlier CRATE_IDLE_STOP_MINUTES since it pauses, never
+stops) exists only for future providers without their own auto-pause. When it is enabled, the
+idle test is BOTH signals, not one: no browser tab attached at the gateway AND the session
+server reporting no running turn or terminal (a new lightweight status poll), and a hard cap
+(`CRATE_IDLE_PAUSE_MAX_HOURS`, default 6) pauses even a stuck turn — a forgotten turn must not
+pin a Box forever.
 
-- **Activity signal.** The T16 gateway holds a Box connection only while a browser tab is
-  attached, so "attached tab" is the honest activity signal: every gateway attach and every
-  proxied request updates `lastActivity`. Terminal output without an attached tab does not
-  count (a forgotten long-running turn must not keep a Box alive forever).
-- **Idle pause.** A session Box with no activity for `CRATE_IDLE_STOP_MINUTES` (default 30, 0
-  disables) is **paused**, not destroyed. Upstash pauses durable Boxes after an hour on its
-  own; crate's shorter default protects cost. Pausing keeps the crate server process and the
-  checkout exactly as they were; reopening the session resumes the Box in place. The seam
-  gains `pause()`/`resume()` on `CrateBox` (Upstash durable Boxes support both; the memory
-  provider fakes them for tests).
-- **Explicit stop.** The UI's stop button **destroys** the Box (with a confirm: uncommitted
-  work that was never checkpointed is lost; T3 checkpoints are commits, so committed work is
-  safe). The next open of the session starts a fresh Box from the snapshot. Destroy also
-  happens automatically for a Box whose session was deleted.
-- Setup Boxes (clone/build) are never tracked: they live for minutes and always destroy
-  themselves in a finally.
+**Resume handling is the real work.** Whoever pauses the Box — Upstash after 1–6 h or crate's
+optional timer — processes die. The BoxLifecycle service therefore owns resume: when a session
+is opened (or a gateway request hits a paused Box, which wakes the Box automatically), it
+checks the crate server's health and restarts it with the same command and the session's
+secrets re-injected from the host (secrets live in the Box's creation env and survive pause,
+but a dead process must be re-spawned). A real-Box pause/resume e2e (process death, env
+survival, preview URL stability) gates this design before the lifetime PR lands.
 
-Pause keeps a Box with session secrets in its env on Upstash's infrastructure while paused.
-That is the same exposure as a running Box and the documented session trust model; the
-alternative (snapshot + restore) is forbidden by the no-session-snapshot rule.
+**BoxLifecycle service** (host): a registry of live session Boxes — session/thread id →
+provider box id, repo, branch, createdAt, lastActivity, state — **persisted to disk** with the
+same atomic-write discipline as the snapshot registry. At server start it reconciles by its
+own recorded ids: each recorded Box is re-connected by id (provider connect/list by id, never
+the hasSnapshot probe); Boxes the provider no longer has are dropped, and sessions pointing at
+them start fresh Boxes. Activity signal: gateway tab attach/detach and proxied requests
+(a forgotten long-running turn does not count as activity — see the hard cap above).
 
-## Running-Box list and stop button
+**Explicit stop.** The UI's stop button DESTROYS the Box (confirm dialog: uncommitted work
+that was never checkpointed is lost; T3 checkpoints are commits, so committed work is safe).
+The next open starts a fresh Box from the snapshot. Deleting a session destroys its Box too.
 
-- Server endpoint: list the BoxLifecycle registry (session/thread id, repo, branch, state
-  running/paused, createdAt, lastActivity) and a stop action per entry. Names only, never
-  secrets; the endpoint needs no provider access beyond the handles the service already holds.
-- UI: a "Boxes" section in settings lists them with a stop button each (confirm dialog). A
-  paused Box shows as paused; stopping is destroy.
+**Running-Box list.** Server endpoint listing the BoxLifecycle registry (session/thread id,
+repo, branch, state running/paused, createdAt, lastActivity) plus a stop action per entry.
+Names and times only, never secrets. UI: a "Boxes" section in settings with a stop button per
+Box; paused Boxes show as paused.
 
 ## PRs
 
 1. This design doc.
-2. Refresh + GC: pending-deletes file, sweeper, stale-report consumer, manual refresh
-   endpoint, delete-after-swap. Tests: swap deletes the old id, failed deletes retry, stale
-   report triggers exactly one background build, registry untouched on build failure.
-3. Box lifetime: `pause`/`resume` in the seam (real + memory providers), BoxLifecycle service,
-   idle sweeper, activity hooks in the gateway. Tests: idle box paused at the threshold,
-   activity resets the timer, disabled at 0, destroy on explicit stop.
-4. Endpoint + settings UI list with stop button.
+2. **Pause/resume e2e on a real Box first** (small Box, every created id journaled and deleted
+   after): pause kills a started process, env survives, preview URL still resolves after
+   resume, a running Box survives its snapshot being deleted. Plus `pause`/`resume` in the
+   seam (real + memory providers).
+3. Refresh + GC: journal, per-branch pointer, stale-report consumer, manual refresh with
+   force flag, grace period, retention cap, delete-after-swap sweeper.
+4. BoxLifecycle service (persisted registry, start-time reconcile, resume-restart, optional
+   idle pause with busy signal and hard cap) + running-Boxes endpoint + settings UI with stop
+   button.
