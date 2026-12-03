@@ -19,7 +19,7 @@ Three different credentials meet at the gateway. They must not share a header or
 3. The Box crate server's own pairing credential (T4 stores it). Sent as `X-Crate-Box-Credential`, a custom header the gateway adds from the host's box record (`GatewayBox.headers`), for HTTP and for the upstream WebSocket handshake. The Box's crate server must read this header, not `Authorization` and not cookies, when it runs behind a gateway. That is a small server change in T4.
 Responses from the Box are filtered: `Set-Cookie`, `WWW-Authenticate` and `Access-Control-*` are dropped, so the Box cannot plant cookies on the host origin or loosen CORS. Redirects are resolved and must stay on the Box origin and base path, then are rewritten to `/box/<id>/...`; any other redirect becomes a 502.
 
-## Same-origin decision (open for T4)
+## Same-origin decision (open for T4; see also T20 in TICKETS.md for CSRF and proxy Origin items)
 Box pages are served from the host origin under `/box/<id>/`. Script served by a Box could call the host's own API with the user's session. Options: (a) one subdomain per box (`<id>.host`), cleanest, needs wildcard DNS and TLS; (b) keep one origin and treat the Box crate server as trusted, because it is the user's own build running the user's own code. For now (b). The gateway already adds `X-Content-Type-Options: nosniff`. T4 adds: host session cookie `HttpOnly; SameSite=Strict`, and the host API refusing requests whose `Sec-Fetch-Site` is not `same-origin`/`none` for state-changing calls. T4 must decide before any hosted or multi-user setup. This is a decision for the owner when T4 starts, not a blocker for the gateway module.
 
 ## Per-box authorization (T4)

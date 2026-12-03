@@ -74,3 +74,11 @@ Blocked by: none.
 ## T19. Note: redaction is exact-string only
 The SDK redacts the exact secret value only. Encoded, split or transformed values (base64, URL-encoded, line-wrapped) are not redacted. Add this to design/T3-secrets-in-box.md and the self-hosting docs (T9).
 Blocked by: none.
+
+## T20. Gateway hardening before T4 mounts it
+From the T16 review. Must land with or before the host mount:
+- CSRF: apply the Origin/Sec-Fetch-Site check to unsafe methods (POST, PUT, PATCH, DELETE) on /box/, not only to WebSocket upgrades.
+- Origin must equal Host breaks behind a reverse proxy that rewrites Host. Make the allowed origin configurable (explicit host origin from config).
+- Enforce that GatewayBox.headers cannot use `authorization` or cookie names (reject at registration).
+- Decide same-origin isolation (subdomain per box vs one origin), see design/T3-gateway.md.
+Blocked by: T16 (merged).

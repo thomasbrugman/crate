@@ -39,6 +39,7 @@ interface FakeBoxOptions {
   rejectFirst?: boolean;
   rejectFirstWs?: boolean;
   upgradeDelayMs?: number;
+  streamDelayMs?: number;
 }
 
 /** Fake Box: requires the bearer header on HTTP and WebSocket, echoes frames. */
@@ -91,7 +92,12 @@ async function startFakeBox(options: FakeBoxOptions = {}) {
           res.writeHead(302, { location: `http://127.0.0.1:${state.port}/inside?q=1` }).end();
           return;
         case "/leaky":
-          res.writeHead(200, leak).end("ok");
+          res.writeHead(200, { ...leak, "service-worker-allowed": "/", "clear-site-data": '"cookies"', refresh: "0; url=http://evil.example" }).end("ok");
+          return;
+        case "/stream":
+          res.writeHead(200, { "content-type": "text/plain" });
+          res.write("first;");
+          setTimeout(() => res.end("second"), options.streamDelayMs ?? 0);
           return;
         default:
           res.writeHead(200, { "content-type": "text/plain" }).end(`hello ${req.method} ${req.url}`);
@@ -121,7 +127,8 @@ async function startFakeBox(options: FakeBoxOptions = {}) {
   return { port: state.port, seen, bodies, state };
 }
 
-type Overrides = Partial<BoxGatewayOptions> & { authorized?: boolean; known?: boolean; previews?: { count: number }; boxHeaders?: Record<string, string> };
+type Overrides = Partial<BoxGatewayOptions> & {
+  previewDelayMs?: number; authorized?: boolean; known?: boolean; previews?: { count: number }; boxHeaders?: Record<string, string> };
 
 async function startGateway(boxPort: number, opts: Overrides = {}) {
   const previews = opts.previews ?? { count: 0 };
@@ -137,10 +144,12 @@ async function startGateway(boxPort: number, opts: Overrides = {}) {
             ...(opts.boxHeaders ? { headers: opts.boxHeaders } : {}),
             preview: async () => {
               previews.count += 1;
+              if (opts.previewDelayMs) await sleep(opts.previewDelayMs);
               return { url: `http://127.0.0.1:${boxPort}`, headers: { authorization: `Bearer ${TOKEN}` } };
             },
           }
         : undefined,
+    ...(opts.requestTimeoutMs !== undefined ? { requestTimeoutMs: opts.requestTimeoutMs } : {}),
     ...(opts.maxBodyBytes !== undefined ? { maxBodyBytes: opts.maxBodyBytes } : {}),
     ...(opts.maxPayloadBytes !== undefined ? { maxPayloadBytes: opts.maxPayloadBytes } : {}),
     ...(opts.highWaterBytes !== undefined ? { highWaterBytes: opts.highWaterBytes } : {}),
@@ -292,6 +301,17 @@ describe("BoxGateway HTTP", () => {
     expect(res.headers.get("www-authenticate")).toBeNull();
     expect(res.headers.get("access-control-allow-origin")).toBeNull();
     expect(res.headers.get("access-control-allow-credentials")).toBeNull();
+    expect(res.headers.get("service-worker-allowed")).toBeNull();
+    expect(res.headers.get("clear-site-data")).toBeNull();
+    expect(res.headers.get("refresh")).toBeNull();
+  });
+
+  it("does not cut off a streaming response after the request timeout", async () => {
+    const box = await startFakeBox({ streamDelayMs: 400 });
+    const gw = await startGateway(box.port, { requestTimeoutMs: 100 });
+    const res = await fetch(`http://127.0.0.1:${gw.port}/box/box1/stream`);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("first;second");
   });
 
   it("rewrites redirects into the gateway and refuses foreign ones", async () => {
@@ -390,6 +410,22 @@ describe("BoxGateway WebSocket", () => {
     raw.destroy();
     await sleep(500);
     expect(box.state.openSockets).toBe(0);
+  });
+
+  it("survives a socket reset while preview() is still pending", async () => {
+    const box = await startFakeBox();
+    const gw = await startGateway(box.port, { previewDelayMs: 300 });
+    const raw = Net.connect(gw.port, "127.0.0.1");
+    await new Promise<void>((resolve) => raw.once("connect", () => resolve()));
+    raw.write(
+      `GET /box/box1/ws HTTP/1.1\r\nHost: 127.0.0.1:${gw.port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`,
+    );
+    await sleep(50);
+    raw.resetAndDestroy();
+    await sleep(600);
+    expect(box.state.openSockets).toBe(0);
+    // The gateway still serves requests afterwards.
+    expect((await fetch(`http://127.0.0.1:${gw.port}/box/box1/x`)).status).toBe(200);
   });
 
   it("closes with 1009 when a message is over the payload cap", async () => {

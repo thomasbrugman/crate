@@ -62,7 +62,7 @@ const HOP_BY_HOP = new Set([
 /** Never forwarded from the client: the gateway supplies its own credentials. */
 const CLIENT_ONLY = new Set(["host", "authorization", "cookie", "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip", "origin", "referer", "content-length"]);
 /** Box responses must not set host credentials or loosen the host's cross-origin rules. */
-const RESPONSE_DROP = new Set(["set-cookie", "set-cookie2", "www-authenticate"]);
+const RESPONSE_DROP = new Set(["set-cookie", "set-cookie2", "www-authenticate", "service-worker-allowed", "clear-site-data", "refresh"]);
 
 export interface ParsedGatewayPath {
   readonly id: string;
@@ -188,7 +188,11 @@ export function makeBoxGateway(options: BoxGatewayOptions): BoxGateway {
       const transport = upstream.protocol === "https:" ? Https : Http;
       const headers = forwardHeaders(request, box, preview);
       if (body.length > 0) headers["content-length"] = String(body.length);
-      const outgoing = transport.request(upstream, { method: request.method, headers }, resolve);
+      const outgoing = transport.request(upstream, { method: request.method, headers }, (reply) => {
+        // The timeout guards connecting and waiting for headers. Streaming bodies (SSE, long-poll) may run longer.
+        outgoing.setTimeout(0);
+        resolve(reply);
+      });
       outgoing.setTimeout(timeoutMs, () => outgoing.destroy(new Error("upstream timeout")));
       outgoing.on("error", reject);
       outgoing.end(body);
@@ -314,6 +318,8 @@ export function makeBoxGateway(options: BoxGatewayOptions): BoxGateway {
     if (!request.url?.startsWith(prefix)) return false;
     let upstreamSocket: WebSocket | undefined;
     let clientGone = false;
+    // A reset from the browser while we wait on preview() or the Box must not become an uncaught error.
+    socket.on("error", () => socket.destroy());
     socket.once("close", () => {
       clientGone = true;
       // The browser went away before or during the handshake: never leave the Box side open.
