@@ -110,7 +110,7 @@ Blocked by: T16 (merged).
 ## T22. Server git auth wiring in the session Box
 
 Session start writes the github.com-pinned credential helper in the session Box for its own fetch/checkout, but the crate server's later fetch/push child processes do not inherit the `-c credential.helper=` flags (they are per-invocation, not persistent). Wire the server's git invocations to the same helper and flags.
-Status: done. Also fixed: the session helper used to read a token file that is never written in a session Box; it now reads $GITHUB_TOKEN. Real-Box check of the secret env still open.
+Status: done. Also fixed: the session helper used to read a token file that is never written in a session Box; it now reads $GITHUB_TOKEN. Verified on a real Box.
 Blocked by: T5.
 
 ## T21. Flaky upstream tests (low priority)
