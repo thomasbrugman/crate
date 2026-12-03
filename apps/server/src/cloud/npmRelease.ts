@@ -137,10 +137,9 @@ export const liveLayer = Layer.effect(NpmRelease, make()).pipe(
  * ever made (the environment also reports npmReleaseLookup false).
  */
 export const layer = Layer.succeed(NpmRelease, {
-  get: () =>
-    Effect.fail(
-      new ServerNpmReleaseError({
-        reason: "Release lookups on the npm registry are disabled in crate.",
-      }),
-    ),
+  get: Effect.fn("NpmRelease.get.disabled")(function* () {
+    return yield* new ServerNpmReleaseError({
+      reason: "Release lookups on the npm registry are disabled in crate.",
+    });
+  }),
 });
