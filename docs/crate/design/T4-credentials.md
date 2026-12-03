@@ -17,6 +17,10 @@ A small host-side service, `CredentialStore` (apps/server/src/sandbox/Credential
 - Values leave the module only through `sessionSecrets`. Errors and the list carry kind and name only.
 - Repo names are validated (`owner/name`, no `..`), so a name cannot walk out of the secrets directory. The secret store also rejects path separators.
 - Secrets are never part of a snapshot: T5 must stop all processes before it snapshots, and its scan test checks for a dummy key.
+- Values are trimmed and must not contain control characters (a trailing newline would defeat exact-string redaction in the Box). Redaction in the Box matches the exact value only.
+- Repo names are lowercased on entry (GitHub names are case-insensitive). File names use `owner~repo`, and `~` cannot occur in a valid name, so two repos never share a file.
+- Provider names are checked at runtime against the known list.
+- The index is validated when read. If it is unreadable, every operation fails loudly and nothing is overwritten. Writes put the secret first and the index second, removal does the reverse, so a crash never leaves a listed key without a secret or a removed key that still works. `list()` skips entries whose secret is gone.
 - Writes to the store and its index run one at a time.
 
 ## Not in this ticket
