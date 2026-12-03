@@ -1,12 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { BoxLifecycle, type BoxLifecycleOptions } from "./BoxLifecycle.ts";
 import { makeMemoryProvider, type CrateBox } from "./SandboxProvider.ts";
-import { SnapshotJournal } from "./SnapshotJournal.ts";
 
 const dirs: string[] = [];
 async function tmp() {
@@ -24,10 +23,9 @@ async function setup(extra: Partial<BoxLifecycleOptions> = {}) {
   const dir = await tmp();
   const provider = makeMemoryProvider();
   const clock = { t: 1_000_000 };
-  const journal = new SnapshotJournal(join(dir, "journal.json"));
   const make = () =>
-    new BoxLifecycle({ provider, path: join(dir, "boxes.json"), journal, now: () => clock.t, ...extra });
-  return { dir, provider, clock, journal, lifecycle: make(), make };
+    new BoxLifecycle({ provider, path: join(dir, "boxes.json"), now: () => clock.t, ...extra });
+  return { dir, provider, clock, lifecycle: make(), make };
 }
 
 describe("BoxLifecycle", () => {
@@ -39,7 +37,7 @@ describe("BoxLifecycle", () => {
     await lifecycle.register("s2", b, meta);
     await b.destroy(); // the provider lost s2's box
     const result = await make().reconcile();
-    expect(result).toEqual({ kept: ["s1"], dropped: ["s2"] });
+    expect(result).toEqual({ kept: ["s1"], dropped: ["s2"], errors: [] });
     expect((await make().list()).map((r) => r.sessionId)).toEqual(["s1"]);
   });
 
@@ -114,57 +112,99 @@ describe("BoxLifecycle", () => {
     expect(await lifecycle.list()).toEqual([]);
   });
 
-  it("reports only new snapshots, only while a box is paused, never baseline ones", async () => {
-    const { provider, lifecycle, journal } = await setup();
-    const userBox = await provider.create(undefined);
-    const userSnap = await userBox.snapshot("user-own");
-    await lifecycle.captureBaseline();
+  it("reconcile keeps a record when connect fails for any reason but not-found", async () => {
+    const { provider, lifecycle, make } = await setup();
     const box = await provider.create({ secrets: { K: "v" } });
     await lifecycle.register("s1", box, meta);
-    const strayBox = await provider.create(undefined);
-    const stray = await strayBox.snapshot("auto");
-    // Nothing paused yet: no listing, nothing journaled.
-    expect(await lifecycle.sweepAutoSnapshots()).toEqual([]);
-    await lifecycle.markState("s1", "paused");
-    // memory ids are not UUIDs, so the sweep (UUID-only) must ignore them entirely.
-    expect(await lifecycle.sweepAutoSnapshots()).toEqual([]);
-    expect(await journal.all()).toEqual([]);
-    expect(userSnap).not.toBe(stray);
+    const flaky = {
+      ...provider,
+      connect: async () => {
+        throw new Error("network timeout");
+      },
+    };
+    const dir = await tmp();
+    const lc = new BoxLifecycle({ provider: flaky, path: join(dir, "boxes.json") });
+    await lc.register("x", { ...box, id: box.id } as CrateBox, meta);
+    const result = await lc.reconcile();
+    expect(result.dropped).toEqual([]);
+    expect(result.errors).toEqual([{ sessionId: "x", error: "network timeout" }]);
+    expect((await lc.list()).map((r) => r.sessionId)).toEqual(["x"]);
+    expect(await lc.ensureRunning("x")).toBe("unreachable");
+    expect((await lc.list()).length).toBe(1);
+    void make;
   });
 
-  it("reports (never journals or deletes) a UUID snapshot that appears after a pause", async () => {
-    const base = "00000000-0000-4000-8000-0000000000b1";
-    const fresh = "00000000-0000-4000-8000-0000000000f1";
-    let ids = [base];
-    const { provider, lifecycle, journal } = await setup();
-    const listing = { ...provider, listSnapshotIds: async () => ids };
-    const dir = await tmp();
-    const lc = new BoxLifecycle({
-      provider: listing,
-      path: join(dir, "boxes.json"),
-      journal,
-      now: () => 5_000_000,
-    });
-    await lc.captureBaseline();
+  it("register destroys a box whose id cannot be tracked", async () => {
+    const { lifecycle, provider } = await setup();
     const box = await provider.create(undefined);
-    await lc.register("s1", box, meta);
-    await lc.markState("s1", "paused");
-    ids = [base, fresh];
-    expect(await lc.sweepAutoSnapshots()).toEqual([fresh]);
-    // Report only: nothing is journaled, so nothing can ever be deleted from this list.
-    expect(await journal.all()).toEqual([]);
-    void lifecycle;
+    let destroyed = 0;
+    const bad = { ...box, id: "bad id!", destroy: async () => { destroyed++; } } as CrateBox;
+    await expect(lifecycle.register("s1", bad, meta)).rejects.toThrow(/destroyed/);
+    expect(destroyed).toBe(1);
+    expect(await lifecycle.list()).toEqual([]);
+  });
+
+  it("a failed checkpoint keeps the box on idle, but the hard cap destroys anyway", async () => {
+    const { provider, lifecycle, clock } = await setup({
+      idleStopMs: 1_000,
+      maxAgeMs: 100_000,
+      isBusy: async () => false,
+      beforeDestroy: async () => {
+        throw new Error("push failed");
+      },
+    });
+    const box = await provider.create(undefined);
+    await lifecycle.register("s1", box, meta);
+    clock.t += 5_000;
+    expect(await lifecycle.idleSweep()).toEqual([]);
+    expect((await lifecycle.list()).length).toBe(1);
+    clock.t += 100_000;
+    expect(await lifecycle.idleSweep()).toEqual(["s1"]);
+  });
+
+  it("runs the checkpoint hook before an idle destroy", async () => {
+    const calls: string[] = [];
+    const { provider, lifecycle, clock } = await setup({
+      idleStopMs: 1_000,
+      isBusy: async () => false,
+      beforeDestroy: async (r) => {
+        calls.push(r.sessionId);
+      },
+    });
+    await lifecycle.register("s1", await provider.create(undefined), meta);
+    clock.t += 5_000;
+    expect(await lifecycle.idleSweep()).toEqual(["s1"]);
+    expect(calls).toEqual(["s1"]);
+  });
+
+  it("reports unhealthy when the server is down and there is no restart hook", async () => {
+    const { provider, lifecycle } = await setup({ isHealthy: async () => false });
+    await lifecycle.register("s1", await provider.create(undefined), meta);
+    expect(await lifecycle.ensureRunning("s1")).toBe("unhealthy");
+  });
+
+  it("requires an isBusy probe when idle stop is on", async () => {
+    const dir = await tmp();
+    expect(
+      () => new BoxLifecycle({ provider: makeMemoryProvider(), path: join(dir, "b.json"), idleStopMs: 5_000 }),
+    ).toThrow(/isBusy/);
+  });
+
+  it("touch is debounced in memory: no write per call, but list and idle logic see it", async () => {
+    const { dir, provider, lifecycle, clock } = await setup();
+    await lifecycle.register("s1", await provider.create(undefined), meta);
+    const before = await readFile(join(dir, "boxes.json"), "utf8");
+    clock.t += 7_000;
+    await lifecycle.touch("s1");
+    expect(await readFile(join(dir, "boxes.json"), "utf8")).toBe(before);
+    expect((await lifecycle.list())[0]?.lastActivity).toBe(clock.t);
+    await lifecycle.markState("s1", "running"); // any write flushes it
+    expect(JSON.parse(await readFile(join(dir, "boxes.json"), "utf8")).boxes.s1.lastActivity).toBe(clock.t);
   });
 
   it("a corrupt registry moves aside and continues empty", async () => {
     const { dir, make } = await setup();
     await writeFile(join(dir, "boxes.json"), "{not json");
     expect(await make().list()).toEqual([]);
-  });
-
-  it("refuses to track a box without a usable id", async () => {
-    const { lifecycle, provider } = await setup();
-    const box = await provider.create(undefined);
-    expect(() => lifecycle.register("s1", { ...box, id: "bad id!" } as CrateBox, meta)).toThrow();
   });
 });

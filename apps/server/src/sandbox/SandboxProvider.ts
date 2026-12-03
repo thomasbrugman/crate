@@ -1,4 +1,3 @@
-// @effect-diagnostics globalFetch:off processEnv:off
 /**
  * Crate's seam over cloud sandboxes (ticket T2). Everything else in crate talks to
  * `CrateSandboxProvider`, never to opencoredev/sandbox-sdk directly, so providers can be swapped
@@ -114,11 +113,6 @@ export interface CrateSandboxProvider {
    * has it. Pass the original secrets so they stay redacted in output.
    */
   connect?(id: string, options?: CrateCreateOptions): Promise<CrateBox>;
-  /**
-   * Every snapshot id on the account (T6 auto-pause sweep). READ-ONLY: callers must only ever
-   * delete ids they journaled from a before/after diff, never the whole list.
-   */
-  listSnapshotIds?(): Promise<string[]>;
 }
 
 type SdkBox = Awaited<ReturnType<typeof createSandbox>>;
@@ -347,7 +341,6 @@ export function makeMemoryProvider(): CrateSandboxProvider {
       }
       return box;
     },
-    listSnapshotIds: async () => [...snapshots.keys()],
   };
 }
 
@@ -374,16 +367,6 @@ export function makeUpstashProvider(): CrateSandboxProvider {
       });
       // A reconnected box is treated as secret-carrying: it can never be snapshotted.
       return wrapBox(sdkBox, async (_name) => (await sdkBox.snapshot()).id, { hasSecrets: true });
-    },
-    listSnapshotIds: async () => {
-      const response = await fetch("https://us-east-1.box.upstash.com/v2/box/snapshots", {
-        headers: { Authorization: `Bearer ${process.env.UPSTASH_BOX_API_KEY ?? ""}` },
-      });
-      if (!response.ok) {
-        throw new Error(`listing snapshots failed: HTTP ${response.status}`);
-      }
-      const data = (await response.json()) as { snapshots?: Array<{ id: string }> | null };
-      return (data.snapshots ?? []).map((entry) => entry.id);
     },
     create: (options) => createWith({ ...(options?.secrets ? { secrets: options.secrets } : {}) }),
     fromSnapshot: (id, options) =>

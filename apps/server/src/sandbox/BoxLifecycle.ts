@@ -15,7 +15,6 @@ import { mkdir, open, readFile, rename } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import type { CrateBox, CrateSandboxProvider } from "./SandboxProvider.ts";
-import { isSnapshotId, type SnapshotJournal } from "./SnapshotJournal.ts";
 
 export type BoxState = "running" | "paused";
 
@@ -32,14 +31,11 @@ export interface BoxRecord {
 interface LifecycleData {
   version: 1;
   boxes: Record<string, BoxRecord>;
-  /** Snapshot ids on the account when crate first started a Box: never touched by the sweep. */
-  baselineSnapshots?: string[];
 }
 
 export interface BoxLifecycleOptions {
   readonly provider: CrateSandboxProvider;
   readonly path: string;
-  readonly journal?: SnapshotJournal;
   /** Destroy a Box with no tab and no busy signal for this long. 0 = off (default). */
   readonly idleStopMs?: number;
   /** Destroy any Box older than this, busy or not (default 6 h). */
@@ -50,11 +46,16 @@ export interface BoxLifecycleOptions {
   readonly isHealthy?: (record: BoxRecord, box: CrateBox) => Promise<boolean>;
   /** Start the crate server again (same command, secrets re-injected by the caller). */
   readonly restartServer?: (record: BoxRecord, box: CrateBox) => Promise<void>;
-  /** Grace before an auto-snapshot found by the sweep is deleted (default 1 h). */
-  readonly autoSnapshotGraceMs?: number;
+  /**
+   * Save the Box's work before it is destroyed (checkpoint commit and push). A throw aborts an
+   * idle destroy (the Box stays, nothing is lost); the hard age cap destroys anyway.
+   */
+  readonly beforeDestroy?: (record: BoxRecord, box: CrateBox) => Promise<void>;
   readonly now?: () => number;
 }
 
+const isNotFound = (cause: unknown): boolean =>
+  /not[ -]?found|404|does not exist/i.test(cause instanceof Error ? cause.message : String(cause));
 const SAFE_ID = /^[A-Za-z0-9._-]{1,200}$/;
 const locks = new Map<string, Promise<void>>();
 let tempCounter = 0;
@@ -63,7 +64,12 @@ export class BoxLifecycle {
   private readonly o: BoxLifecycleOptions;
   private readonly tabs = new Map<string, number>();
 
+  private readonly pendingTouch = new Map<string, number>();
+
   constructor(options: BoxLifecycleOptions) {
+    if ((options.idleStopMs ?? 0) > 0 && !options.isBusy) {
+      throw new Error("idleStopMs needs an isBusy probe: never destroy a Box blind");
+    }
     this.o = options;
   }
 
@@ -72,12 +78,16 @@ export class BoxLifecycle {
   }
 
   /** Record a new session Box (call right after create). */
-  register(sessionId: string, box: CrateBox, meta: { repo: string; branch: string }): Promise<void> {
+  async register(sessionId: string, box: CrateBox, meta: { repo: string; branch: string }): Promise<void> {
     if (!box.id || !SAFE_ID.test(box.id)) {
-      throw new Error("this box has no usable provider id; it cannot be tracked");
+      // The Box exists and may hold secrets: an untrackable Box must not keep running.
+      await box.destroy().catch((cause) => {
+        console.warn("crate: could not destroy an untrackable box", cause);
+      });
+      throw new Error("this box has no usable provider id; it was destroyed because it cannot be tracked");
     }
     const boxId = box.id;
-    return this.mutate((data) => {
+    await this.mutate((data) => {
       const now = this.now();
       data.boxes[sessionId] = {
         sessionId,
@@ -91,12 +101,12 @@ export class BoxLifecycle {
     });
   }
 
-  /** Activity: a proxied request or a tab attach. */
-  touch(sessionId: string): Promise<void> {
-    return this.mutate((data) => {
-      const record = data.boxes[sessionId];
-      if (record) data.boxes[sessionId] = { ...record, lastActivity: this.now() };
-    });
+  /**
+   * Activity: a proxied request or a tab attach. Held in memory and written with the next
+   * registry change or idle sweep, so a busy proxy does not fsync the registry per request.
+   */
+  async touch(sessionId: string): Promise<void> {
+    this.pendingTouch.set(sessionId, this.now());
   }
 
   tabAttached(sessionId: string): void {
@@ -111,14 +121,28 @@ export class BoxLifecycle {
   }
 
   async list(): Promise<BoxRecord[]> {
-    return this.withLock(async () => Object.values((await this.load()).boxes));
+    return this.withLock(async () => {
+      const data = await this.load();
+      return Object.values(data.boxes).map((r) => {
+        const at = this.pendingTouch.get(r.sessionId);
+        return at !== undefined && at > r.lastActivity ? { ...r, lastActivity: at } : r;
+      });
+    });
+  }
+
+  private applyTouches(data: LifecycleData): void {
+    for (const [id, at] of this.pendingTouch) {
+      const record = data.boxes[id];
+      if (record && at > record.lastActivity) data.boxes[id] = { ...record, lastActivity: at };
+    }
+    this.pendingTouch.clear();
   }
 
   /** Destroy the session's Box (the UI stop button, and session delete). */
   async stop(sessionId: string): Promise<boolean> {
     const record = (await this.list()).find((r) => r.sessionId === sessionId);
     if (!record) return false;
-    await this.destroyRecorded(record);
+    await this.destroyRecorded(record, false);
     return true;
   }
 
@@ -126,20 +150,27 @@ export class BoxLifecycle {
    * Server start: reconnect each RECORDED box by id. A box the provider no longer has is
    * dropped (its session starts a fresh one). Returns what happened, by session id.
    */
-  async reconcile(): Promise<{ kept: string[]; dropped: string[] }> {
+  async reconcile(): Promise<{ kept: string[]; dropped: string[]; errors: Array<{ sessionId: string; error: string }> }> {
     const kept: string[] = [];
     const dropped: string[] = [];
+    const errors: Array<{ sessionId: string; error: string }> = [];
     const connect = this.o.provider.connect;
     for (const record of await this.list()) {
       if (!connect) {
-        dropped.push(record.sessionId);
+        // No way to ask the provider: keep the record rather than lose track of a live Box.
+        errors.push({ sessionId: record.sessionId, error: "provider cannot reconnect by id" });
         continue;
       }
       try {
         await connect.call(this.o.provider, record.boxId);
         kept.push(record.sessionId);
-      } catch {
-        dropped.push(record.sessionId);
+      } catch (cause) {
+        if (isNotFound(cause)) {
+          dropped.push(record.sessionId);
+        } else {
+          // Not "gone": the Box may be running with secrets. Keep it tracked, surface it.
+          errors.push({ sessionId: record.sessionId, error: cause instanceof Error ? cause.message : String(cause) });
+        }
       }
     }
     if (dropped.length > 0) {
@@ -147,25 +178,31 @@ export class BoxLifecycle {
         for (const id of dropped) delete data.boxes[id];
       });
     }
-    return { kept, dropped };
+    return { kept, dropped, errors };
   }
 
   /** On session open: make sure the recorded box answers; restart the server if not. */
-  async ensureRunning(sessionId: string): Promise<"healthy" | "restarted" | "missing"> {
+  async ensureRunning(
+    sessionId: string,
+  ): Promise<"healthy" | "restarted" | "missing" | "unhealthy" | "unreachable"> {
     const record = (await this.list()).find((r) => r.sessionId === sessionId);
     if (!record || !this.o.provider.connect) return "missing";
     let box: CrateBox;
     try {
       box = await this.o.provider.connect(record.boxId);
-    } catch {
-      await this.mutate((data) => void delete data.boxes[sessionId]);
-      return "missing";
+    } catch (cause) {
+      if (isNotFound(cause)) {
+        await this.mutate((data) => void delete data.boxes[sessionId]);
+        return "missing";
+      }
+      console.warn(`crate: could not reach box ${record.boxId}; keeping it tracked`, cause);
+      return "unreachable";
     }
     if (this.o.isHealthy && (await this.o.isHealthy(record, box).catch(() => false))) {
       await this.touch(sessionId);
       return "healthy";
     }
-    if (!this.o.restartServer) return "healthy";
+    if (!this.o.restartServer) return this.o.isHealthy ? "unhealthy" : "healthy";
     await this.o.restartServer(record, box);
     await this.mutate((data) => {
       const current = data.boxes[sessionId];
@@ -184,22 +221,23 @@ export class BoxLifecycle {
     const idleMs = this.o.idleStopMs ?? 0;
     const maxAge = this.o.maxAgeMs ?? 6 * 60 * 60 * 1000;
     const destroyed: string[] = [];
+    await this.mutate(() => undefined); // flush debounced activity before judging idleness
     for (const record of await this.list()) {
       let reason = false;
+      let hardCap = false;
       if (now - record.createdAt >= maxAge) {
-        reason = true; // Hard cap: even a Box with a stuck turn must not live forever.
+        reason = true;
+        hardCap = true; // Hard cap: even a Box with a stuck turn must not live forever.
       } else if (
         idleMs > 0 &&
         (this.tabs.get(record.sessionId) ?? 0) === 0 &&
         now - record.lastActivity >= idleMs
       ) {
         let busy = true; // Unknown means busy: never destroy on a failed probe.
-        if (!this.o.isBusy) {
-          busy = false;
-        } else {
+        {
           try {
             const box = await this.o.provider.connect!(record.boxId);
-            busy = await this.o.isBusy(record, box);
+            busy = await this.o.isBusy!(record, box);
           } catch {
             busy = true;
           }
@@ -208,7 +246,7 @@ export class BoxLifecycle {
       }
       if (reason) {
         try {
-          await this.destroyRecorded(record);
+          await this.destroyRecorded(record, hardCap);
           destroyed.push(record.sessionId);
         } catch (cause) {
           console.warn(`crate: could not destroy box ${record.boxId}; will retry`, cause);
@@ -216,44 +254,6 @@ export class BoxLifecycle {
       }
     }
     return destroyed;
-  }
-
-  /**
-   * After a platform auto-pause: list the account's snapshots ONCE (read-only) and REPORT ids
-   * that are neither in the baseline taken before crate's first Box nor already journaled.
-   * Crate never deletes them: it did not record them, so it cannot know they are its own (a
-   * snapshot the user creates during a pause window looks identical). They go to the log and
-   * the running-Boxes list so the user can check and delete them by hand. Runs only while a
-   * recorded box is paused. Deletion stays limited to ids crate journaled at creation.
-   */
-  async sweepAutoSnapshots(): Promise<string[]> {
-    const { provider, journal } = this.o;
-    if (!provider.listSnapshotIds) return [];
-    const records = await this.list();
-    if (!records.some((r) => r.state === "paused")) return [];
-    const current = (await provider.listSnapshotIds()).filter(isSnapshotId);
-    const data = await this.withLock(() => this.load());
-    const baseline = new Set(data.baselineSnapshots ?? []);
-    const journaled = new Set((await journal?.all() ?? []).map((r) => r.id));
-    const found = current.filter((id) => !baseline.has(id) && !journaled.has(id));
-    if (found.length > 0) {
-      console.warn(
-        `crate: ${found.length} snapshot(s) appeared after a box paused and were not created by crate; not deleting: ${found.join(", ")}`,
-      );
-    }
-    return found;
-  }
-
-  /** Record the account's current snapshot ids as the baseline, once, before the first Box. */
-  async captureBaseline(): Promise<void> {
-    const list = this.o.provider.listSnapshotIds;
-    if (!list) return;
-    const existing = await this.withLock(() => this.load());
-    if (existing.baselineSnapshots) return;
-    const ids = (await list.call(this.o.provider)).filter(isSnapshotId);
-    await this.mutate((data) => {
-      data.baselineSnapshots ??= ids;
-    });
   }
 
   /** Refresh paused/running by asking the box seam; the platform pauses on its own timer. */
@@ -264,16 +264,24 @@ export class BoxLifecycle {
     });
   }
 
-  private async destroyRecorded(record: BoxRecord): Promise<void> {
+  private async destroyRecorded(record: BoxRecord, force: boolean): Promise<void> {
     const connect = this.o.provider.connect;
     if (connect) {
       try {
         const box = await connect.call(this.o.provider, record.boxId);
+        if (this.o.beforeDestroy) {
+          try {
+            await this.o.beforeDestroy(record, box);
+          } catch (cause) {
+            // A failed checkpoint keeps the Box (work is not lost); only the hard cap overrides.
+            if (!force) throw cause;
+            console.warn(`crate: checkpoint failed before the hard-cap destroy of ${record.boxId}`, cause);
+          }
+        }
         await box.destroy();
       } catch (cause) {
-        const message = cause instanceof Error ? cause.message : String(cause);
         // Already gone counts as destroyed; anything else keeps the record for a retry.
-        if (!/not[ -]?found|404|does not exist/i.test(message)) throw cause;
+        if (!isNotFound(cause)) throw cause;
       }
     }
     await this.mutate((data) => void delete data.boxes[record.sessionId]);
@@ -283,6 +291,7 @@ export class BoxLifecycle {
   private mutate(fn: (data: LifecycleData) => void): Promise<void> {
     return this.withLock(async () => {
       const data = await this.load();
+      this.applyTouches(data);
       fn(data);
       await this.save(data);
     });
@@ -354,8 +363,5 @@ function parse(raw: string): LifecycleData {
       boxes[key] = { ...r };
     }
   }
-  const baseline = Array.isArray(data.baselineSnapshots)
-    ? data.baselineSnapshots.filter((id): id is string => typeof id === "string")
-    : undefined;
-  return { version: 1, boxes, ...(baseline ? { baselineSnapshots: baseline } : {}) };
+  return { version: 1, boxes };
 }

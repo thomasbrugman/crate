@@ -191,21 +191,26 @@ Box; paused Boxes show as paused.
 3. Refresh + GC: journal, per-branch pointer, stale-report consumer, manual refresh with
    force flag, grace period, retention cap, delete-after-swap sweeper.
 4. BoxLifecycle service (persisted registry, start-time reconcile, resume-restart, optional
-   idle DESTROY with busy signal and hard cap, post-auto-pause auto-snapshot sweep) +
+   idle DESTROY with busy signal and hard cap) +
    running-Boxes endpoint + settings UI with stop button.
 
 **PR 4 status.** Split in two. 4a (this PR): seam `CrateBox.id`, `provider.connect(id)`,
 read-only `provider.listSnapshotIds()`, and the `BoxLifecycle` service (persisted registry,
 reconcile by recorded id, `ensureRunning` with caller-supplied health/restart callbacks, idle
-DESTROY with busy signal and hard cap, auto-snapshot sweep). 4b (next, needs the session
+DESTROY with busy signal and hard cap). 4b (next, needs the session
 integration that does not exist yet): the composition root that creates session Boxes, the
 server-start `sweepSnapshots` + `reconcile` calls, the running-Boxes endpoint and the settings
 stop button. The sandbox module has no caller in the server today, so wiring it first would
 mean inventing the session-start integration inside a lifecycle PR.
 
-Auto-snapshot handling is REPORT-ONLY. Crate deletes only snapshot ids it journaled at
-creation. After a recorded box pauses, the sweep lists the account's snapshots once
-(read-only) and reports ids that are not in the pre-first-Box baseline and not journaled, to
-the log and the running-Boxes list. It never deletes them: a snapshot the user creates during
-a pause window is indistinguishable from an auto-snapshot, and the user's own snapshots are
-not crate's to delete.
+No account-wide snapshot listing or sweep exists in crate. Idle Boxes are destroyed, so a
+platform auto-pause is rare, and an unrecorded snapshot is not crate's to delete (a user
+snapshot is indistinguishable from an auto-snapshot). Crate deletes only ids it journaled at
+creation. If an auto-snapshot ever appears it is for the user to check by hand.
+
+Lifecycle rules from review: reconcile and ensureRunning drop a record only on not-found (any
+other connect error keeps the Box tracked and is surfaced); `register` destroys a Box whose id
+cannot be tracked; `beforeDestroy` (checkpoint) failure keeps an idle Box, only the hard cap
+overrides; activity (`touch`) is held in memory and written with the next registry change;
+`ensureRunning` reports `unhealthy` when the server is down and there is no restart hook;
+`idleStopMs > 0` requires an `isBusy` probe.
