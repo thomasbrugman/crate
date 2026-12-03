@@ -116,6 +116,7 @@ Blocked by: T5.
 ## T21. Flaky upstream tests (low priority)
 
 Two upstream tests failed once each under CI runner load and passed on re-run: ThreadLaunchService.test "cancels task folder setup with side chat without a run" and AcpAdapterV2.test "fails the turn on an ACP v2 idle error with details, settles its open tool, and accepts the next prompt". Add a retry (vitest `retry: 2`) for those files or quarantine them. Do not change behavior.
+Status: done. `vi.setConfig({ retry: 2 })` at the top of both test files (retry applies to the whole file, behavior unchanged).
 Blocked by: none.
 
 ## T23. Remaining T3 strings outside pair/connect CLI
