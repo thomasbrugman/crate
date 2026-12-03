@@ -92,3 +92,7 @@ Blocked by: T5.
 ## T21. Flaky upstream tests (low priority)
 Two upstream tests failed once each under CI runner load and passed on re-run: ThreadLaunchService.test "cancels task folder setup with side chat without a run" and AcpAdapterV2.test "fails the turn on an ACP v2 idle error with details, settles its open tool, and accepts the next prompt". Add a retry (vitest `retry: 2`) for those files or quarantine them. Do not change behavior.
 Blocked by: none.
+
+## T23. Remaining T3 strings outside pair/connect CLI
+Follow-up to T12 (which covered pair.ts, connect.ts and their tests). Still printing t3/T3 to users: apps/server/src/cli/up.ts (~22 hits), service.ts (~33), doctor.ts, environment.ts:221, server.ts:81, startupAccess.ts:307, peerLink.ts, the apps/web and apps/mobile UIs, and docs/user/*. Same rules as T12: crate for self-references, keep "T3 Connect"/T3 account wording for the hosted upstream relay, keep feedback subject names (FeedbackReport.ts is the API contract), T3CODE_* env vars, .t3 paths, t3.json, and the npm channel string in invocation.ts.
+Blocked by: T12.
