@@ -68,6 +68,10 @@ export interface CrateSandboxProvider {
    * new box go in `options`, exactly as with `create`.
    */
   fromSnapshot(id: string, options?: CrateCreateOptions): Promise<CrateBox>;
+  /** Whether the provider still has this snapshot. */
+  hasSnapshot(id: string): Promise<boolean>;
+  /** Delete a snapshot. Unknown ids are ignored. */
+  deleteSnapshot(id: string): Promise<void>;
 }
 
 type SdkBox = Awaited<ReturnType<typeof createSandbox>>;
@@ -76,6 +80,9 @@ type SdkBox = Awaited<ReturnType<typeof createSandbox>>;
 type SnapshotFn = (name: string) => Promise<string>;
 
 function wrapBox(box: SdkBox, snapshot: SnapshotFn): CrateBox {
+  // A snapshot taken while a process runs can capture live secret material
+  // (/tmp/.sandbox-sdk/procs/<name>/redact.sed, see T3-secrets-in-box), so refuse it.
+  const running = new Set<string>();
   return {
     async start(command, options = {}) {
       const handle = await box.start(command, {
@@ -85,10 +92,14 @@ function wrapBox(box: SdkBox, snapshot: SnapshotFn): CrateBox {
         ...(options.readyPort ? { ready: { port: options.readyPort } } : {}),
         ...(options.readyTimeoutMs ? { readyTimeoutMs: options.readyTimeoutMs } : {}),
       });
+      running.add(handle.name);
       return {
         name: handle.name,
         logs: async () => (await handle.logs()).text,
-        stop: () => handle.stop(),
+        stop: async () => {
+          await handle.stop();
+          running.delete(handle.name);
+        },
       };
     },
     async preview(port) {
@@ -106,7 +117,14 @@ function wrapBox(box: SdkBox, snapshot: SnapshotFn): CrateBox {
       const data = await box.files.read(path);
       return typeof data === "string" ? data : new TextDecoder().decode(data);
     },
-    snapshot,
+    snapshot: async (name) => {
+      if (running.size > 0) {
+        throw new Error(
+          `refusing to snapshot with ${running.size} process(es) still running: ${[...running].join(", ")}`,
+        );
+      }
+      return snapshot(name);
+    },
     destroy: () => box.destroy(),
   };
 }
@@ -131,7 +149,7 @@ export function makeMemoryProvider(): CrateSandboxProvider {
     );
     if (seed) {
       for (const [path, data] of seed) {
-        await sdkBox.files.write(path, data);
+        await sdkBox.files.write(path, data.slice());
       }
     }
     const dumpFiles = async () => {
@@ -167,6 +185,10 @@ export function makeMemoryProvider(): CrateSandboxProvider {
       }
       return createBox(options, seed);
     },
+    hasSnapshot: async (id) => snapshots.has(id),
+    deleteSnapshot: async (id) => {
+      snapshots.delete(id);
+    },
   };
 }
 
@@ -187,5 +209,21 @@ export function makeUpstashProvider(): CrateSandboxProvider {
     create: (options) => createWith({ ...(options?.secrets ? { secrets: options.secrets } : {}) }),
     fromSnapshot: (id, options) =>
       createWith({ from: id, ...(options?.secrets ? { secrets: options.secrets } : {}) }),
+    hasSnapshot: async (id) => {
+      // The Upstash API has no snapshot lookup, so probe: create a throwaway box from the
+      // snapshot and delete it right away. A missing snapshot throws.
+      const { upstash } = await import("@opencoredev/sandbox-sdk/upstash");
+      try {
+        const probe = await createSandbox(upstash(), { from: id });
+        await probe.destroy().catch(() => undefined);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    deleteSnapshot: async (id) => {
+      const { upstash } = await import("@opencoredev/sandbox-sdk/upstash");
+      await upstash().deleteSnapshot?.(id);
+    },
   };
 }
