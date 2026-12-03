@@ -1,6 +1,11 @@
+// @effect-diagnostics nodeBuiltinImport:off globalFetch:off globalTimers:off
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { makeMemoryProvider, makeUpstashProvider } from "./SandboxProvider.ts";
+import { createSandbox } from "@opencoredev/sandbox-sdk";
+import { memory } from "@opencoredev/sandbox-sdk/memory";
+
+import { makeMemoryProvider, makeUpstashProvider, wrapBox } from "./SandboxProvider.ts";
 
 const deleteSnapshots = vi.fn(async (_options?: Record<string, unknown>) => ({}));
 vi.mock("@upstash/box", () => ({ Box: { deleteSnapshots } }));
@@ -140,3 +145,83 @@ describe("makeUpstashProvider deleteSnapshot", () => {
     expect(deleteSnapshots).not.toHaveBeenCalled();
   });
 });
+
+describe("CrateBox.pause and resume (memory)", () => {
+  it("never snapshots a box created with secrets, even with no process running", async () => {
+    const box = await makeMemoryProvider().create({ secrets: { KEY: "value" } });
+    try {
+      await expect(box.snapshot("nope")).rejects.toThrow(/created with secrets/);
+    } finally {
+      await box.destroy();
+    }
+  });
+
+  it("pause is idempotent and does not clear the process registry", async () => {
+    const box = await makeMemoryProvider().create();
+    try {
+      const proc = await box.start("sleep 30", { name: "sleeper" });
+      await box.pause();
+      expect(box.paused).toBe(true);
+      await box.pause();
+      expect(box.paused).toBe(true);
+      // A pause can leave a process's redact.sed on disk: a snapshot must still refuse.
+      await expect(box.snapshot("after-pause")).rejects.toThrow(/refusing to snapshot/);
+      await proc.stop().catch(() => undefined);
+    } finally {
+      await box.destroy();
+    }
+  });
+
+  it("resume while running is a no-op", async () => {
+    const box = await makeMemoryProvider().create();
+    try {
+      expect(box.paused).toBe(false);
+      await box.resume();
+      expect(box.paused).toBe(false);
+      const out = await box.run("echo fine");
+      expect(out.stdout.trim()).toBe("fine");
+    } finally {
+      await box.destroy();
+    }
+  });
+
+  it("a command sent to a paused box wakes it first (wake-on-command)", async () => {
+    const box = await makeMemoryProvider().create();
+    try {
+      await box.writeFile("/tmp/marker.txt", "survives");
+      await box.pause();
+      expect(box.paused).toBe(true);
+      const out = await box.run("echo back");
+      expect(out.stdout.trim()).toBe("back");
+      expect(box.paused).toBe(false);
+      expect(await box.readFile("/tmp/marker.txt")).toBe("survives");
+    } finally {
+      await box.destroy();
+    }
+  });
+
+  it("restore from a snapshot works after the source box is destroyed", async () => {
+    const provider = makeMemoryProvider();
+    const source = await provider.create();
+    await source.writeFile("/tmp/kept.txt", "from-source");
+    const id = await source.snapshot("keep");
+    await source.destroy();
+    const restored = await provider.fromSnapshot(id);
+    try {
+      expect(await restored.readFile("/tmp/kept.txt")).toBe("from-source");
+    } finally {
+      await restored.destroy();
+    }
+  });
+
+  it("rejects pause on a box whose provider has no pause capability", async () => {
+    const sdkBox = await createSandbox(memory(), {});
+    const box = wrapBox(sdkBox, async () => "unused");
+    await expect(box.pause()).rejects.toThrow(/no pause capability/);
+    // Resume on a running box is a no-op by design, so it never touches the capability.
+    await box.resume();
+    expect(box.paused).toBe(false);
+    await box.destroy();
+  });
+});
+

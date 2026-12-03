@@ -95,6 +95,9 @@ function recordingProvider(
       throw new Error(`no such file: ${path}`);
     },
     snapshot: async () => "snap-new",
+    paused: false,
+    pause: async () => undefined,
+    resume: async () => undefined,
     destroy: async () => {
       state.destroyed++;
       log.push("destroy");

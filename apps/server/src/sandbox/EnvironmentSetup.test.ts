@@ -69,6 +69,9 @@ function recordingProvider(opts: { failScan?: boolean; failClone?: boolean; hasS
       log.push(`${tag}:snapshot:${name}`);
       return `${tag}-snap-id`;
     },
+    paused: false,
+    pause: async () => undefined,
+    resume: async () => undefined,
     destroy: async () => {
       state.destroyed++;
       log.push(`${tag}:destroy`);

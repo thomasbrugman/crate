@@ -208,6 +208,9 @@ describe("scan script (real execution in a temp dir)", () => {
       writeFile: async () => undefined,
       readFile: async () => "",
       snapshot: async () => "s",
+      paused: false,
+      pause: async () => undefined,
+      resume: async () => undefined,
       destroy: async () => undefined,
     };
     await expect(
@@ -230,6 +233,9 @@ describe("scan script (real execution in a temp dir)", () => {
       writeFile: async () => undefined,
       readFile: async () => "",
       snapshot: async () => "s",
+      paused: false,
+      pause: async () => undefined,
+      resume: async () => undefined,
       destroy: async () => undefined,
     };
     // The scan itself passed, but the patterns file holds plain secret values: a leftover

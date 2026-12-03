@@ -236,6 +236,9 @@ it.effect("session secrets reach the box as SDK secrets only, never env or the s
         writeFile: async () => undefined,
         readFile: async () => "",
         snapshot: async (name) => `snap-${name}`,
+        paused: false,
+        pause: async () => undefined,
+        resume: async () => undefined,
         destroy: async () => undefined,
       };
       const provider: CrateSandboxProvider = {

@@ -11,7 +11,8 @@ start) and the T16 gateway. This is the design; implementation lands in four PRs
    period and a retention cap. Upstash keeps snapshots until explicitly deleted and bills
    snapshot storage ($0.10/GB/month on pay-as-you-go), so uncollected snapshots are real cost.
 3. **Box lifetime.** Survive provider auto-pause (restart the crate server on resume), an
-   optional crate-side idle pause, and a running-Box list with a stop button.
+   optional crate-side idle destroy (never a pause: pausing risks a key-bearing
+   auto-snapshot), and a running-Box list with a stop button.
 
 ## Verified Upstash platform facts
 
@@ -29,6 +30,14 @@ real-Box e2e (T5 PR4):
   and resume re-runs the box's init command — but the sandbox SDK already owns `initCommand`
   on durable Boxes (it invalidates restored process records), so crate cannot use it to
   restart its server.
+- **Pausing CAN leave an auto-snapshot behind.** Observed once across several dedicated
+  pause/resume runs (named `sdk-v1-<size>-<uuid>`, appearing ~15-25 s after the pause), and
+  the sandbox SDK names every snapshot it takes `sdk-v1-<size>-<uuid>`, so crate cannot tell
+  an auto-snapshot from an explicit one by name alone. Any snapshot of a box carries that
+  box's creation-time environment — for a session Box, the provider API keys. Treat every
+  snapshot found after a pause as key-bearing: record its id, then delete it by id.
+- **The SDK's pause call returns no snapshot id** (`Promise<void>`), so an auto-snapshot can
+  only be found by listing the account's snapshots and reconciling against recorded ids.
 - **Snapshots and Boxes are independent.** A snapshot survives its source Box being deleted
   (Upstash blog walkthrough); a Box created from a snapshot is a full clone.
 - **A snapshot persists its source Box's creation-time environment** (crate e2e, T5 PR4).
@@ -92,23 +101,35 @@ snapshot ids are UUIDs, anything else is dropped from the journal, never passed 
 
 ## Box lifetime
 
-**Re-evaluation of crate-side idle pause.** The original rationale was cost, but the platform
-facts remove it: idle CPU bills nothing and Upstash auto-pauses after 1–6 hours regardless of
-anything crate does. So crate does NOT pause Boxes by default. `CRATE_IDLE_PAUSE_MINUTES`
-(default 0 = off, renamed from the earlier CRATE_IDLE_STOP_MINUTES since it pauses, never
-stops) exists only for future providers without their own auto-pause. When it is enabled, the
-idle test is BOTH signals, not one: no browser tab attached at the gateway AND the session
-server reporting no running turn or terminal (a new lightweight status poll), and a hard cap
-(`CRATE_IDLE_PAUSE_MAX_HOURS`, default 6) pauses even a stuck turn — a forgotten turn must not
-pin a Box forever.
+**Idle policy: destroy, never pause.** The original rationale for a crate-side pause was
+cost, but the platform facts remove it: idle CPU bills nothing. Worse, pausing a
+secret-carrying Box is a key-leak risk: pausing CAN leave a platform/SDK auto-snapshot
+behind (named `sdk-v1-<size>-<uuid>`), and any such snapshot carries the Box's creation-time
+environment — the session's API keys (restore-verified in the pause/resume e2e). The
+observed behavior is inconsistent (one auto-snapshot across several dedicated runs, with
+~15-25 s of lag), so the design assumes the worst: EVERY session Box carries secrets, so
+crate never pauses one. `CRATE_IDLE_STOP_MINUTES` (default 0 = off) DESTROYS an idle Box
+instead: the state that matters is safe, because T3 checkpoints are commits and session
+Boxes are built from the secrets-free setup snapshot, and the next open starts a fresh Box.
+The idle test is BOTH signals, not one: no browser tab attached at the gateway AND the
+session server reporting no running turn or terminal (a lightweight status poll), and a
+hard cap (`CRATE_IDLE_STOP_MAX_HOURS`, default 6) destroys even a Box with a stuck turn — a
+forgotten turn must not pin a Box forever. Setting the timer well under 60 minutes also
+beats the platform's own auto-pause (1 h free / 6 h paid), whose snapshot behavior is
+outside crate's control; on the free plan auto-pause cannot be disabled (`keepAlive` is
+paid-only), so the residual risk there is documented, not eliminated.
 
-**Resume handling is the real work.** Whoever pauses the Box — Upstash after 1–6 h or crate's
-optional timer — processes die. The BoxLifecycle service therefore owns resume: when a session
-is opened (or a gateway request hits a paused Box, which wakes the Box automatically), it
-checks the crate server's health and restarts it with the same command and the session's
-secrets re-injected from the host (secrets live in the Box's creation env and survive pause,
-but a dead process must be re-spawned). A real-Box pause/resume e2e (process death, env
-survival, preview URL stability) gates this design before the lifetime PR lands.
+**Resume handling is still needed — for the platform's own auto-pause.** Even with crate
+never pausing, Upstash pauses an idle Box after 1–6 h, and processes die. The BoxLifecycle
+service therefore owns resume: when a session is opened (or a gateway request hits a paused
+Box, which wakes the Box automatically), it checks the crate server's health and restarts it
+with the same command and the session's secrets re-injected from the host (secrets live in
+the Box's creation env and survive pause, but a dead process must be re-spawned). The
+platform re-runs the box's initCommand on resume, which the SDK uses to invalidate restored
+process records, so no stale process comes back. After a platform auto-pause, BoxLifecycle
+also lists the account's snapshots once and journals+deletes any `sdk-v1-*` auto-snapshot
+the pause left behind (the sweeper only ever touches ids it recorded from that listing —
+never a bulk delete).
 
 **BoxLifecycle service** (host): a registry of live session Boxes — session/thread id →
 provider box id, repo, branch, createdAt, lastActivity, state — **persisted to disk** with the
@@ -130,12 +151,17 @@ Box; paused Boxes show as paused.
 ## PRs
 
 1. This design doc.
-2. **Pause/resume e2e on a real Box first** (small Box, every created id journaled and deleted
-   after): pause kills a started process, env survives, preview URL still resolves after
-   resume, a running Box survives its snapshot being deleted. Plus `pause`/`resume` in the
-   seam (real + memory providers).
+2. **Pause/resume e2e on a real Box first** (small Boxes, every created id journaled and
+   deleted after): pause kills a started process, env survives, the preview URL still
+   resolves after resume (verified with a real HTTP server, which is dead after resume), a
+   running Box survives its snapshot being deleted, and any auto-snapshot the pause leaves
+   behind is journaled, restore-checked for the secret (md5, since the SDK redacts values
+   in output) and deleted by its recorded id; the test ends only when the account holds
+   nothing it created. Plus `pause`/`resume` in the seam (idempotent, wake-on-command, real
+   + memory providers) and the seam-level rule that a Box created with secrets can NEVER be
+   snapshotted (a snapshot persists the creation env into every restore).
 3. Refresh + GC: journal, per-branch pointer, stale-report consumer, manual refresh with
    force flag, grace period, retention cap, delete-after-swap sweeper.
 4. BoxLifecycle service (persisted registry, start-time reconcile, resume-restart, optional
-   idle pause with busy signal and hard cap) + running-Boxes endpoint + settings UI with stop
-   button.
+   idle DESTROY with busy signal and hard cap, post-auto-pause auto-snapshot sweep) +
+   running-Boxes endpoint + settings UI with stop button.

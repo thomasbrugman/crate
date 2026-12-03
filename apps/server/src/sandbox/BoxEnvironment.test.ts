@@ -33,6 +33,9 @@ function fakeProvider(
     writeFile: async () => undefined,
     readFile: async () => "",
     snapshot: async (name) => `snap-${name}`,
+    paused: false,
+    pause: async () => undefined,
+    resume: async () => undefined,
     destroy: async () => {
       log.destroyed++;
       if (opts.failDestroy) throw new Error("destroy failed");

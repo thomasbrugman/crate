@@ -43,10 +43,37 @@ export interface CrateBox {
   writeFile(path: string, contents: string): Promise<void>;
   readFile(path: string): Promise<string>;
   /**
-   * Save the box state as a named snapshot and return its id. Take a snapshot only with no
-   * process running: a running secret process still holds its values on disk (T3-secrets-in-box).
+   * Save the box state as a named snapshot and return its id.
+   *
+   * Throws when the box was created with secrets: a snapshot carries the creation-time
+   * environment into every restore, so snapshotting a secret-carrying box would persist the
+   * keys (verified on a real Upstash Box, December 2026). Also throws while a process runs:
+   * a running secret process still holds its values on disk (T3-secrets-in-box).
    */
   snapshot(name: string): Promise<string>;
+  /**
+   * Pause the box: compute is released, the filesystem and the creation-time environment
+   * survive, and every running process DIES (Upstash platform behavior, verified in the
+   * pause/resume e2e). Idempotent: pausing an already-paused box is a no-op. Rejects when
+   * the provider has no pause capability.
+   *
+   * WARNING: pausing a box that carries SDK secrets leaves a platform auto-snapshot behind
+   * (named `sdk-v1-small-*`), and that auto-snapshot contains the secrets (restore verified
+   * in the e2e). The caller must record that auto-snapshot's id and delete it, or never
+   * pause secret-carrying boxes at all (the T6 idle policy destroys instead).
+   */
+  pause(): Promise<void>;
+  /**
+   * Resume a paused box. Processes from before the pause stay dead: whatever ran must be
+   * started again (T6 resume handling). Idempotent: resuming a running box is a no-op.
+   */
+  resume(): Promise<void>;
+  /**
+   * Whether the seam considers this box paused. A command sent to a paused box wakes it
+   * first (the platform's wake-on-command behavior, made deterministic at the seam), so
+   * callers can observe the transition here.
+   */
+  readonly paused: boolean;
   /** Stop and delete the box. */
   destroy(): Promise<void>;
 }
@@ -83,12 +110,52 @@ type SdkBox = Awaited<ReturnType<typeof createSandbox>>;
 /** Native snapshot support of the underlying SDK box, or a seam-level equivalent. */
 type SnapshotFn = (name: string) => Promise<string>;
 
-function wrapBox(box: SdkBox, snapshot: SnapshotFn): CrateBox {
+export function wrapBox(
+  box: SdkBox,
+  snapshot: SnapshotFn,
+  options: {
+    fakePause?: { pause(): Promise<void>; resume(): Promise<void> };
+    /** True when the box was created with SDK secrets: such a box can never be snapshotted. */
+    hasSecrets?: boolean;
+  } = {},
+): CrateBox {
+  const { fakePause, hasSecrets = false } = options;
   // A snapshot taken while a process runs can capture live secret material
   // (/tmp/.sandbox-sdk/procs/<name>/redact.sed, see T3-secrets-in-box), so refuse it.
   const running = new Set<string>();
+  // Seam-local pause state. The platform can also auto-pause on its own idle timer, which
+  // the seam cannot observe; that is safe, because the platform wakes a box on the next
+  // request either way.
+  let paused = false;
+  const pauseCap = () => {
+    const cap = (box as unknown as { pause?: () => Promise<void> }).pause;
+    if (!fakePause && !cap) {
+      throw new Error("this provider's boxes have no pause capability");
+    }
+    return cap;
+  };
+  const doResume = async () => {
+    if (fakePause) {
+      await fakePause.resume();
+    } else {
+      const cap = (box as unknown as { resume?: () => Promise<void> }).resume;
+      if (!cap) {
+        throw new Error("this provider's boxes have no pause capability");
+      }
+      await cap.call(box);
+    }
+    paused = false;
+  };
   return {
+    get paused() {
+      return paused;
+    },
     async start(command, options = {}) {
+      if (paused) {
+        // Wake-on-command: the platform would wake the box anyway; do it explicitly so the
+        // seam's `paused` stays truthful.
+        await doResume();
+      }
       const handle = await box.start(command, {
         ...(options.name ? { name: options.name } : {}),
         ...(options.cwd ? { cwd: options.cwd } : {}),
@@ -111,6 +178,9 @@ function wrapBox(box: SdkBox, snapshot: SnapshotFn): CrateBox {
       return { url: preview.url, headers: preview.headers ?? {} };
     },
     async run(command) {
+      if (paused) {
+        await doResume();
+      }
       const result = await box.run(command);
       return { ok: result.ok, stdout: result.stdout, stderr: result.stderr };
     },
@@ -122,12 +192,41 @@ function wrapBox(box: SdkBox, snapshot: SnapshotFn): CrateBox {
       return typeof data === "string" ? data : new TextDecoder().decode(data);
     },
     snapshot: async (name) => {
+      if (hasSecrets) {
+        // A snapshot persists the creation-time environment into every restore: for a box
+        // created with secrets that is a key leak. Enforced here for every provider.
+        throw new Error(
+          "refusing to snapshot a box created with secrets: the snapshot would carry them",
+        );
+      }
       if (running.size > 0) {
         throw new Error(
           `refusing to snapshot with ${running.size} process(es) still running: ${[...running].join(", ")}`,
         );
       }
       return snapshot(name);
+    },
+    // The sdk spreads a provider's capabilities onto the sandbox itself: a pausable box
+    // has `pause()` and `resume()` as own methods (CapabilityMethods), not a namespace.
+    pause: async () => {
+      if (paused) {
+        return;
+      }
+      const cap = pauseCap();
+      if (fakePause) {
+        await fakePause.pause();
+      } else {
+        await cap!.call(box);
+      }
+      paused = true;
+      // The running-process registry is NOT cleared here: a pause can leave a process's
+      // redact.sed behind on disk, so a later snapshot must still see those processes.
+    },
+    resume: async () => {
+      if (!paused) {
+        return;
+      }
+      await doResume();
     },
     destroy: () => box.destroy(),
   };
@@ -151,6 +250,10 @@ export function makeMemoryProvider(): CrateSandboxProvider {
       memory(),
       options?.secrets ? { secrets: options.secrets } : {},
     );
+    // The memory sandbox has no pause capability; fake the platform semantics so lifecycle
+    // logic above the seam is testable in-process. The fake models state only: it does not
+    // kill local child processes the way a real pause does. The seam owns wake-on-command.
+    let pausedFlag = false;
     if (seed) {
       for (const [path, data] of seed) {
         await sdkBox.files.write(path, data.slice());
@@ -172,11 +275,25 @@ export function makeMemoryProvider(): CrateSandboxProvider {
       await walk("/").catch(() => undefined);
       return files;
     };
-    return wrapBox(sdkBox, async (name) => {
-      const id = `memory-snapshot-${nextSnapshot++}-${name}`;
-      snapshots.set(id, await dumpFiles());
-      return id;
-    });
+    return wrapBox(
+      sdkBox,
+      async (name) => {
+        const id = `memory-snapshot-${nextSnapshot++}-${name}`;
+        snapshots.set(id, await dumpFiles());
+        return id;
+      },
+      {
+        hasSecrets: Boolean(options?.secrets && Object.keys(options.secrets).length > 0),
+        fakePause: {
+          pause: async () => {
+            pausedFlag = true;
+          },
+          resume: async () => {
+            pausedFlag = false;
+          },
+        },
+      },
+    );
   };
 
   return {
@@ -206,7 +323,9 @@ export function makeUpstashProvider(): CrateSandboxProvider {
     });
     // The sandbox-sdk snapshot capability takes no name; the seam keeps `name` for the
     // host-side snapshot registry (T5), which maps snapshot keys to the returned ids.
-    return wrapBox(sdkBox, async (_name) => (await sdkBox.snapshot()).id);
+    return wrapBox(sdkBox, async (_name) => (await sdkBox.snapshot()).id, {
+      hasSecrets: Boolean(input.secrets && Object.keys(input.secrets).length > 0),
+    });
   };
   return {
     name: "upstash",
