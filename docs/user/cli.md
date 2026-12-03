@@ -2,7 +2,7 @@
 
 The `t3` command runs and manages crate servers, background services, remote access, threads, workflows, and diagnostics. Run `t3 --help` or `t3 <command> --help` for full flags.
 
-See [Install crate](./install.md#command-line) for installation (`curl -fsSL https://t3.codes/install.sh | sh`, `irm https://t3.codes/install.ps1 | iex`, or `npx t3@latest`).
+crate has no release builds or installers yet. Run it from a checkout; see [Self-hosting crate](../crate/SELF-HOSTING.md).
 
 ## Running and connecting
 

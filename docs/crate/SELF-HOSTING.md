@@ -16,13 +16,13 @@ crate serve           # start the server, no browser (for a server or headless m
 
 Useful flags for `crate serve`:
 
-| Flag                | What it does                                             |
-| ------------------- | -------------------------------------------------------- |
-| `--port <n>`        | HTTP and WebSocket port.                                 |
-| `--host <addr>`     | Interface to bind. Default is this machine only.         |
-| `--lan`             | Accept connections from your local network and tailnet.  |
-| `--tailscale-serve` | Publish through Tailscale Serve (HTTPS).                 |
-| `--base-dir <dir>`  | Data directory (same as `T3CODE_HOME`). Keep it private. |
+| Flag                | What it does                                                                                          |
+| ------------------- | ----------------------------------------------------------------------------------------------------- |
+| `--port <n>`        | HTTP and WebSocket port.                                                                              |
+| `--host <addr>`     | Interface to bind, for example 127.0.0.1 or a Tailnet IP. Check `crate serve --help` for the default. |
+| `--lan`             | Accept connections from your local network and tailnet.                                               |
+| `--tailscale-serve` | Publish through Tailscale Serve (HTTPS).                                                              |
+| `--base-dir <dir>`  | Data directory (same as `T3CODE_HOME`). Keep it private.                                              |
 
 Exposing the server beyond this machine: pair other devices with `crate pair`, and do not bind to a public address without a reverse proxy and TLS in front. See [CLI reference](../user/cli.md).
 
@@ -39,7 +39,7 @@ These keep the upstream `T3CODE_*` names on purpose (they are part of the server
 
 ## Provider keys
 
-crate uses **API keys only**, for every harness (Anthropic and OpenAI). It does not use subscription logins (Claude or ChatGPT sign-in), because Anthropic's terms do not allow routing those through third-party products.
+crate uses **API keys only**, for every harness (Anthropic and OpenAI). It does not use subscription logins (Claude or ChatGPT sign-in).
 
 - Keys stay on the host, in the server's secrets directory under the data directory (directory mode 0700, files mode 0600). They are never stored in the cloud.
 - A key is handed to a session Box when the session starts, as a Box secret. It is not written into the Box's files, and Boxes that hold secrets are never snapshotted.
@@ -50,11 +50,11 @@ crate uses **API keys only**, for every harness (Anthropic and OpenAI). It does 
 
 1. Create an Upstash account and a Box API key.
 2. Put the key in `UPSTASH_BOX_API_KEY` for the server process.
-3. Cost: Boxes bill while they run, and snapshots bill for storage until deleted. crate destroys idle session Boxes (default 30 minutes, planned to be configurable) and deletes only the snapshot ids it recorded itself. Check your Upstash dashboard for anything you made by hand.
+3. Cost: Boxes bill while they run, and snapshots bill for storage until deleted. Idle destroy of session Boxes is off by default and not wired yet (`CRATE_IDLE_STOP_MINUTES` is read but needs the session integration, T7; the plan is a 30 minute default). crate deletes only the snapshot ids it recorded itself. Check your Upstash dashboard for anything you made by hand.
 
 ## Staying current with upstream
 
-`node scripts/upstream-sync.ts` shows the next stable T3 Code release and which files would conflict. `--apply` opens a sync PR on your crate repo. See [T8 in TICKETS](TICKETS.md).
+`node scripts/upstream-sync.ts` (lands with PR #25, T8) shows the next stable T3 Code release and which files would conflict. `--apply` opens a sync PR on your crate repo. See [T8 in TICKETS](TICKETS.md).
 
 ## Known gaps
 
