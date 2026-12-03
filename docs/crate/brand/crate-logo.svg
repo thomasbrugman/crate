@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="crate">
+  <defs>
+    <linearGradient id="box" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#E2B07A"/>
+      <stop offset="1" stop-color="#C98E55"/>
+    </linearGradient>
+    <clipPath id="shape"><rect width="512" height="512" rx="112"/></clipPath>
+  </defs>
+  <g clip-path="url(#shape)">
+    <rect width="512" height="512" fill="url(#box)"/>
+    <rect y="140" width="512" height="6" fill="#BE7D46"/>
+    <rect x="203" width="106" height="162" fill="#EDCEA1"/>
+    <rect x="203" y="140" width="106" height="22" fill="#E3BE8E" opacity="0.6"/>
+  </g>
+  <rect x="192" y="245" width="41" height="94" rx="20.5" fill="#2A1A0E"/>
+  <rect x="279" y="245" width="41" height="94" rx="20.5" fill="#2A1A0E"/>
+</svg>
