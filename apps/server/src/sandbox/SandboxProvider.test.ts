@@ -42,3 +42,16 @@ describe("CrateBox.start and preview (memory)", () => {
     }
   });
 });
+
+describe("CrateSandboxProvider secrets (memory)", () => {
+  it("redacts a secret's value from run output", async () => {
+    const box = await makeMemoryProvider().create({ secrets: { MY_KEY: "s3cr3t-value-123456" } });
+    try {
+      const result = await box.run("echo key=$MY_KEY");
+      expect(result.stdout).not.toContain("s3cr3t-value-123456");
+      expect(result.stdout).toContain("[REDACTED]");
+    } finally {
+      await box.destroy();
+    }
+  });
+});

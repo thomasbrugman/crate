@@ -15,7 +15,7 @@ export interface CrateRunResult {
 export interface CrateStartOptions {
   readonly name?: string;
   readonly cwd?: string;
-  /** Process environment. Secrets go here, never into files or snapshots. */
+  /** Non-secret process environment only. It is written to the box's process records in plain text. */
   readonly env?: Record<string, string>;
   /** Wait until this port accepts connections. */
   readonly readyPort?: number;
@@ -46,9 +46,18 @@ export interface CrateBox {
   destroy(): Promise<void>;
 }
 
+export interface CrateCreateOptions {
+  /**
+   * Secret values (API keys, tokens), by environment variable name. The SDK makes them available
+   * to every command and process in the box and redacts their values from output and logs. Never
+   * pass secrets through `CrateStartOptions.env`: that is written to disk in plain text.
+   */
+  readonly secrets?: Record<string, string>;
+}
+
 export interface CrateSandboxProvider {
   readonly name: string;
-  create(): Promise<CrateBox>;
+  create(options?: CrateCreateOptions): Promise<CrateBox>;
 }
 
 type SdkBox = Awaited<ReturnType<typeof createSandbox>>;
@@ -92,7 +101,8 @@ function wrapBox(box: SdkBox): CrateBox {
 export function makeMemoryProvider(): CrateSandboxProvider {
   return {
     name: "memory",
-    create: async () => wrapBox(await createSandbox(memory())),
+    create: async (options) =>
+      wrapBox(await createSandbox(memory(), options?.secrets ? { secrets: options.secrets } : {})),
   };
 }
 
@@ -100,9 +110,11 @@ export function makeMemoryProvider(): CrateSandboxProvider {
 export function makeUpstashProvider(): CrateSandboxProvider {
   return {
     name: "upstash",
-    create: async () => {
+    create: async (options) => {
       const { upstash } = await import("@opencoredev/sandbox-sdk/upstash");
-      return wrapBox(await createSandbox(upstash()));
+      return wrapBox(
+        await createSandbox(upstash(), options?.secrets ? { secrets: options.secrets } : {}),
+      );
     },
   };
 }

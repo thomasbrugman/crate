@@ -18,7 +18,7 @@ export interface BoxEnvironmentOptions {
   readonly serverCommand: string;
   /** Working directory inside the box (the repo checkout). */
   readonly cwd?: string;
-  /** API keys and tokens. Passed as process environment only. */
+  /** API keys and tokens. Handed to the box as SDK secrets (redacted from logs), never as plain env. */
   readonly secrets?: Record<string, string>;
   readonly readyTimeoutMs?: number;
 }
@@ -34,13 +34,13 @@ export interface BoxEnvironment {
 export async function startBoxEnvironment(
   options: BoxEnvironmentOptions,
 ): Promise<BoxEnvironment> {
-  const box: CrateBox = await options.provider.create();
+  const box: CrateBox = await options.provider.create(options.secrets ? { secrets: options.secrets } : {});
   let server: CrateProcess | undefined;
   try {
     server = await box.start(options.serverCommand, {
       name: "crate-server",
       ...(options.cwd ? { cwd: options.cwd } : {}),
-      env: { ...options.secrets, PORT: String(BOX_SERVER_PORT) },
+      env: { PORT: String(BOX_SERVER_PORT) },
       readyPort: BOX_SERVER_PORT,
       readyTimeoutMs: options.readyTimeoutMs ?? 60_000,
     });
