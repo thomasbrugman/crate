@@ -21,6 +21,7 @@
  */
 import { createHash } from "node:crypto";
 
+import { loginHarnesses } from "./HarnessLogin.ts";
 import { startServerInBox, type BoxEnvironment } from "./BoxEnvironment.ts";
 import { PROVIDER_ENV, REPO_TOKEN_ENV } from "./CredentialStore.ts";
 import { SESSION_CREDENTIAL_HELPER_SCRIPT, computeSetupKey } from "./EnvironmentSetup.ts";
@@ -372,6 +373,9 @@ export async function startSession(input: SessionStartInput): Promise<SessionSta
         }
       }
     }
+
+    // T7: Codex needs an explicit API-key login (HarnessLogin.ts); the key stays off argv.
+    await loginHarnesses(box, input.secrets);
 
     const serverAt = Date.now();
     const server = await startServerInBox(box, {

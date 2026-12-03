@@ -228,6 +228,29 @@ describe("startSession", () => {
     expect(result.environment.preview.url).toBe("https://preview.example");
   });
 
+  it("signs Codex in with the OpenAI key from the Box env before the server starts, never in argv", async () => {
+    const { provider, log } = recordingProvider();
+    const registry = await registryIn();
+    await registered(registry);
+    const secrets = { OPENAI_API_KEY: "sk-openai-test-456" };
+    await startSession(inputFor(provider, registry, { secrets }));
+    const login = log.findIndex((line) => line.includes("codex login --with-api-key"));
+    expect(log[login]).toBe("run:printenv OPENAI_API_KEY | codex login --with-api-key");
+    expect(login).toBeGreaterThan(-1);
+    expect(login).toBeLessThan(log.findIndex((line) => line.startsWith("start:")));
+    expect(log.filter((line) => !line.startsWith("fromSnapshot:")).join("\n")).not.toContain(
+      "sk-openai-test-456",
+    );
+  });
+
+  it("does not run a Codex login for an Anthropic-only session", async () => {
+    const { provider, log } = recordingProvider();
+    const registry = await registryIn();
+    await registered(registry);
+    await startSession(inputFor(provider, registry));
+    expect(log.some((line) => line.includes("codex login"))).toBe(false);
+  });
+
   it("hands the session secrets to fromSnapshot as SDK secrets", async () => {
     const { provider, log } = recordingProvider();
     const registry = await registryIn();

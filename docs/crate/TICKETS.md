@@ -38,6 +38,7 @@ Blocked by: T5.
 
 Same as T3 for Codex with an API key.
 Blocked by: T4.
+Status: done at the module level (sandbox/HarnessLogin.ts). Checked on a real Box: codex-cli is preinstalled, but Codex ignores OPENAI_API_KEY on its own; `printenv OPENAI_API_KEY | codex login --with-api-key` signs it in (account type apiKey). Session start now runs that login. Not tested: a real Codex turn (no OpenAI key available), and the full in-Box crate server (T3 step 4).
 
 ## T8. Upstream sync script
 
