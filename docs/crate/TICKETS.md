@@ -17,6 +17,7 @@ Blocked by: T2. Done when: a thread in the UI runs a prompt in a Box and shows t
 ## T4. Credential store
 Host-side API key and per-repo GitHub token storage and per-session injection. No cloud storage. Keys never written to snapshots or logs.
 Blocked by: T3. Done when: a session uses an injected key and a snapshot scan finds no key.
+Status: storage and session injection module done (design/T4-credentials.md). Open: settings UI/RPC to add and remove keys, and the snapshot-scan half (T5).
 
 ## T5. Environment snapshot
 "Set up repo" clones, installs, runs the `t3.json` setup script, snapshots. Sessions start from the snapshot.
@@ -82,3 +83,7 @@ From the T16 review. Must land with or before the host mount:
 - Enforce that GatewayBox.headers cannot use `authorization` or cookie names (reject at registration).
 - Decide same-origin isolation (subdomain per box vs one origin), see design/T3-gateway.md.
 Blocked by: T16 (merged).
+
+## T21. Flaky upstream tests (low priority)
+Two upstream tests failed once each under CI runner load and passed on re-run: ThreadLaunchService.test "cancels task folder setup with side chat without a run" and AcpAdapterV2.test "fails the turn on an ACP v2 idle error with details, settles its open tool, and accepts the next prompt". Add a retry (vitest `retry: 2`) for those files or quarantine them. Do not change behavior.
+Blocked by: none.
