@@ -22,6 +22,7 @@ Status: storage and session injection module done (design/T4-credentials.md). Op
 ## T5. Environment snapshot
 "Set up repo" clones, installs, runs the `t3.json` setup script, snapshots. Sessions start from the snapshot.
 Blocked by: T3. Done when: second session on the same repo starts without clone or install, and timing is shown.
+Status: design proposed (design/T5-snapshot.md).
 
 ## T6. Snapshot refresh and Box lifetime
 Snapshot key (repo, branch, lockfile hash). Rebuild on key change or manual refresh. Delete stale snapshots per provider expiry. Idle auto-stop (30 min default, configurable), running-Box list with stop button.
