@@ -99,6 +99,35 @@ export function conflictsFromMergeTree(output: string): string[] {
   return [...new Set(names.map((line) => line.trim()).filter(Boolean))];
 }
 
+/** The only repository this script may push to or open a PR on. */
+export const CRATE_REPOSITORY = "thomasbrugman/crate";
+
+/** `owner/repo` out of a github.com remote URL, or undefined. */
+export function repoFromRemoteUrl(url: string): string | undefined {
+  return /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(url.trim())?.[1];
+}
+
+/** Throws unless origin is exactly the crate repo (and so never the upstream repo). */
+export function assertOriginIsCrate(url: string): string {
+  const repo = repoFromRemoteUrl(url);
+  if (repo?.toLowerCase() !== CRATE_REPOSITORY) {
+    throw new Error(`Refusing to run: origin is ${repo ?? url}, not ${CRATE_REPOSITORY}.`);
+  }
+  return CRATE_REPOSITORY;
+}
+
+/** `git merge-tree` exits 0 for clean, 1 for conflicts. Anything else is a failure, not "clean". */
+export function mergeTreeConflicts(result: {
+  readonly code: number;
+  readonly out: string;
+}): string[] {
+  if (result.code === 0) return [];
+  if (result.code === 1) return conflictsFromMergeTree(result.out);
+  throw new Error(
+    `git merge-tree failed (exit ${result.code}); cannot tell whether the merge is clean.`,
+  );
+}
+
 export function syncPrTitle(plan: Extract<SyncPlan, { kind: "sync" }>): string {
   return `Sync upstream ${plan.tag}`;
 }
@@ -110,14 +139,16 @@ export function syncPrBody(
   const lines = [
     `Merges upstream ${UPSTREAM_REPOSITORY} ${plan.tag} into crate${plan.from ? ` (last synced: ${plan.from})` : ""}.`,
     "",
-    `Compare: https://github.com/${UPSTREAM_REPOSITORY}/compare/${plan.from ?? ""}...${plan.tag}`,
+    plan.from
+      ? `Compare: https://github.com/${UPSTREAM_REPOSITORY}/compare/${plan.from}...${plan.tag}`
+      : `Release: https://github.com/${UPSTREAM_REPOSITORY}/releases/tag/${plan.tag}`,
     "",
   ];
   if (conflicts.length === 0) {
     lines.push("The merge applied cleanly.");
   } else {
     lines.push(
-      `The merge has ${conflicts.length} conflicted file${conflicts.length === 1 ? "" : "s"}. The conflict markers are committed on this branch; resolve them here, then merge. This PR is a draft until then.`,
+      `The merge has ${conflicts.length} conflicted file${conflicts.length === 1 ? "" : "s"}. The conflict markers are committed on this branch; resolve them here, then merge. This PR is a draft until then, and CI stays red until the conflict markers are resolved.`,
       "",
       ...conflicts.map((path) => `- ${path}`),
     );

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  assertOriginIsCrate,
   conflictsFromMergeTree,
+  mergeTreeConflicts,
   lastSyncedTag,
   newestStableTag,
   parseStableTag,
@@ -94,5 +96,39 @@ describe("upstream sync plan", () => {
     expect(body).toContain("- package.json");
     expect(body).toContain("draft");
     expect(body).toContain("git tag upstream-v0.1.14");
+  });
+
+  it("only accepts the crate repo as origin", () => {
+    for (const url of [
+      "https://github.com/thomasbrugman/crate.git",
+      "git@github.com:thomasbrugman/crate.git",
+      "https://github.com/thomasbrugman/crate",
+    ]) {
+      expect(assertOriginIsCrate(url)).toBe("thomasbrugman/crate");
+    }
+    for (const url of [
+      "https://github.com/pingdotgg/t3code.git",
+      "https://github.com/someone/crate.git",
+      "https://github.com/thomasbrugman/crate-fork.git",
+      "/tmp/local",
+    ]) {
+      expect(() => assertOriginIsCrate(url), url).toThrow(/Refusing/);
+    }
+  });
+
+  it("treats only merge-tree exit 1 as conflicts and throws on other failures", () => {
+    expect(mergeTreeConflicts({ code: 0, out: "abc\n" })).toEqual([]);
+    expect(mergeTreeConflicts({ code: 1, out: "abc\na.ts\n\nCONFLICT" })).toEqual(["a.ts"]);
+    expect(() => mergeTreeConflicts({ code: 128, out: "" })).toThrow(/merge-tree failed/);
+    expect(() => mergeTreeConflicts({ code: 129, out: "" })).toThrow(/merge-tree failed/);
+  });
+
+  it("links the release when there is no previous sync, and warns CI stays red on conflicts", () => {
+    const plan = planSync({ upstreamTags: ["v0.1.14"], localTags: [] });
+    if (plan.kind !== "sync") throw new Error("expected a sync plan");
+    const body = syncPrBody(plan, ["a.ts"]);
+    expect(body).toContain("/releases/tag/v0.1.14");
+    expect(body).not.toContain("compare/...");
+    expect(body).toContain("CI stays red");
   });
 });

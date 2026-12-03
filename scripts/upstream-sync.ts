@@ -13,7 +13,8 @@ import { execFileSync } from "node:child_process";
 
 import {
   UPSTREAM_URL,
-  conflictsFromMergeTree,
+  assertOriginIsCrate,
+  mergeTreeConflicts,
   planSync,
   syncPrBody,
   syncPrTitle,
@@ -37,10 +38,14 @@ const apply = process.argv.includes("--apply");
 // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone tooling script.
 const token = process.env.GITHUB_TOKEN;
 
-const originUrl = git("remote", "get-url", "origin").trim();
-const crateRepo = /github\.com[:/]([^/]+\/[^/.]+)(?:\.git)?$/.exec(originUrl)?.[1];
-if (!crateRepo) throw new Error("origin is not a github.com repository.");
+const crateRepo = assertOriginIsCrate(git("remote", "get-url", "origin"));
 if (git("status", "--porcelain").trim() !== "") throw new Error("The working tree is not clean.");
+if (git("rev-parse", "--abbrev-ref", "HEAD").trim() !== "main")
+  throw new Error("Check out main first.");
+git("fetch", "--tags", "origin", "main");
+if (git("rev-parse", "HEAD").trim() !== git("rev-parse", "origin/main").trim()) {
+  throw new Error("Local main is not at origin/main. Update it first.");
+}
 
 const upstreamTags = tagsFromLsRemote(git("ls-remote", "--tags", UPSTREAM_URL));
 const localTags = git("tag", "--list", "upstream-*").split("\n").filter(Boolean);
@@ -55,7 +60,7 @@ if (plan.kind === "up-to-date") {
   git("fetch", "--no-tags", UPSTREAM_URL, `+refs/tags/${plan.tag}:refs/upstream-sync/${plan.tag}`);
   const ref = `refs/upstream-sync/${plan.tag}`;
   const probe = gitStatus("merge-tree", "--write-tree", "--name-only", "HEAD", ref);
-  const conflicts = probe.code === 0 ? [] : conflictsFromMergeTree(probe.out);
+  const conflicts = mergeTreeConflicts(probe);
   console.log(`Next: ${plan.tag} (last synced ${plan.from ?? "none"}). Branch ${plan.branch}.`);
   console.log(
     conflicts.length === 0
