@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off
+// @effect-diagnostics nodeBuiltinImport:off globalFetch:off extendsNativeError:off
 /**
  * Ticket T16 (T3 step 3): host gateway to a Box (docs/crate/design/T3-gateway.md).
  *
@@ -15,16 +15,30 @@ import type { CratePreview } from "./SandboxProvider.ts";
 export interface GatewayBox {
   /** Returns a fresh preview (URL plus required headers). Called again after an upstream 401. */
   preview(): Promise<CratePreview>;
+  /**
+   * Credential headers the host holds for the Box's own crate server (the pairing layer). They must
+   * not use `authorization` or cookies: the first belongs to the preview transport and the browser's
+   * own Authorization and Cookie are never forwarded.
+   */
+  readonly headers?: Record<string, string>;
 }
 
 export interface BoxGatewayOptions {
   /** Registry lookup. Must only return boxes the host created. */
   readonly resolveBox: (id: string) => GatewayBox | undefined;
-  /** The host's normal session check. */
-  readonly authorize: (request: Http.IncomingMessage) => boolean | Promise<boolean>;
+  /** The host's session check, per box. Runs before the registry lookup. */
+  readonly authorize: (request: Http.IncomingMessage, boxId: string) => boolean | Promise<boolean>;
   readonly prefix?: string;
-  /** Close a websocket pair when one side has more than this many bytes queued. */
-  readonly maxBufferedBytes?: number;
+  /** Request body cap in bytes. Default 10 MiB. */
+  readonly maxBodyBytes?: number;
+  /** Upstream request and websocket handshake timeout. Default 30 s. */
+  readonly requestTimeoutMs?: number;
+  /** Websocket message size cap, both directions. Default 16 MiB. */
+  readonly maxPayloadBytes?: number;
+  /** Pause the sending side when this many bytes are queued towards the other side. Default 4 MiB. */
+  readonly highWaterBytes?: number;
+  /** Websocket Origin policy. Default: no Origin, or an Origin whose host equals the Host header. */
+  readonly isOriginAllowed?: (origin: string | undefined, request: Http.IncomingMessage) => boolean;
 }
 
 export interface BoxGateway {
@@ -46,7 +60,9 @@ const HOP_BY_HOP = new Set([
   "upgrade",
 ]);
 /** Never forwarded from the client: the gateway supplies its own credentials. */
-const CLIENT_ONLY = new Set(["host", "authorization", "cookie", "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "origin", "content-length"]);
+const CLIENT_ONLY = new Set(["host", "authorization", "cookie", "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip", "origin", "referer", "content-length"]);
+/** Box responses must not set host credentials or loosen the host's cross-origin rules. */
+const RESPONSE_DROP = new Set(["set-cookie", "set-cookie2", "www-authenticate"]);
 
 export interface ParsedGatewayPath {
   readonly id: string;
@@ -77,23 +93,53 @@ export function parseGatewayPath(url: string, prefix: string): ParsedGatewayPath
   return { id, rest: path + query };
 }
 
+function basePathOf(base: URL): string {
+  return base.pathname.endsWith("/") ? base.pathname.slice(0, -1) : base.pathname;
+}
+
 /** Joins the box base URL and the client path; refuses anything that leaves the base origin or path. */
 export function buildUpstreamUrl(baseUrl: string, rest: string): URL | undefined {
   const base = new URL(baseUrl);
-  const basePath = base.pathname.endsWith("/") ? base.pathname.slice(0, -1) : base.pathname;
+  const basePath = basePathOf(base);
   const url = new URL(`${base.origin}${basePath}${rest}`);
   if (url.origin !== base.origin) return undefined;
   if (url.pathname !== basePath && !url.pathname.startsWith(`${basePath}/`)) return undefined;
   return url;
 }
 
-function forwardHeaders(request: Http.IncomingMessage, preview: CratePreview): Record<string, string | string[]> {
+/**
+ * Rewrites a Box redirect target into the gateway. The target is resolved against the request URL
+ * and must have exactly the Box origin and sit under the Box base path. Anything else is refused.
+ */
+export function rewriteRedirect(location: string, requestUrl: URL, previewUrl: string, prefix: string, id: string): string | undefined {
+  let target: URL;
+  try {
+    target = new URL(location, requestUrl);
+  } catch {
+    return undefined;
+  }
+  const base = new URL(previewUrl);
+  const basePath = basePathOf(base);
+  if (target.origin !== base.origin) return undefined;
+  if (target.pathname !== basePath && !target.pathname.startsWith(`${basePath}/`)) return undefined;
+  const below = target.pathname.slice(basePath.length) || "/";
+  return `${prefix}${id}${below}${target.search}${target.hash}`;
+}
+
+export function safeCloseCode(code: number): number {
+  if (code === 1005 || code === 1006 || code === 1015) return 1000;
+  if ((code >= 1000 && code <= 1014) || (code >= 3000 && code <= 4999)) return code;
+  return 1011;
+}
+
+function forwardHeaders(request: Http.IncomingMessage, box: GatewayBox, preview: CratePreview): Record<string, string | string[]> {
   const headers: Record<string, string | string[]> = {};
   for (const [name, value] of Object.entries(request.headers)) {
     const lower = name.toLowerCase();
     if (value === undefined || HOP_BY_HOP.has(lower) || CLIENT_ONLY.has(lower) || lower.startsWith("sec-websocket-")) continue;
     headers[lower] = value;
   }
+  for (const [name, value] of Object.entries(box.headers ?? {})) headers[name.toLowerCase()] = value;
   for (const [name, value] of Object.entries(preview.headers)) headers[name.toLowerCase()] = value;
   return headers;
 }
@@ -108,40 +154,61 @@ function sendStatus(response: Http.ServerResponse, status: number, message: stri
 }
 
 function rejectUpgrade(socket: Duplex, status: number, message: string): void {
-  socket.write(`HTTP/1.1 ${status} ${message}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  if (!socket.destroyed) socket.write(`HTTP/1.1 ${status} ${message}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   socket.destroy();
 }
 
-function safeCloseCode(code: number): number {
-  if (code === 1005 || code === 1006 || code === 1015) return 1000;
-  if ((code >= 1000 && code <= 1014) || (code >= 3000 && code <= 4999)) return code;
-  return 1011;
+function defaultOriginAllowed(origin: string | undefined, request: Http.IncomingMessage): boolean {
+  if (origin === undefined) return true;
+  try {
+    return new URL(origin).host === request.headers.host;
+  } catch {
+    return false;
+  }
 }
+
+class BodyTooLarge extends Error {}
 
 export function makeBoxGateway(options: BoxGatewayOptions): BoxGateway {
   const prefix = options.prefix ?? "/box/";
-  const maxBuffered = options.maxBufferedBytes ?? 4 * 1024 * 1024;
-  const wss = new WebSocketServer({ noServer: true });
+  const maxBody = options.maxBodyBytes ?? 10 * 1024 * 1024;
+  const timeoutMs = options.requestTimeoutMs ?? 30_000;
+  const maxPayload = options.maxPayloadBytes ?? 16 * 1024 * 1024;
+  const highWater = options.highWaterBytes ?? 4 * 1024 * 1024;
+  const originAllowed = options.isOriginAllowed ?? defaultOriginAllowed;
 
   const requestOnce = (
     upstream: URL,
     request: Http.IncomingMessage,
+    box: GatewayBox,
     preview: CratePreview,
     body: Buffer,
   ): Promise<Http.IncomingMessage> =>
     new Promise((resolve, reject) => {
       const transport = upstream.protocol === "https:" ? Https : Http;
-      const headers = forwardHeaders(request, preview);
+      const headers = forwardHeaders(request, box, preview);
       if (body.length > 0) headers["content-length"] = String(body.length);
       const outgoing = transport.request(upstream, { method: request.method, headers }, resolve);
+      outgoing.setTimeout(timeoutMs, () => outgoing.destroy(new Error("upstream timeout")));
       outgoing.on("error", reject);
       outgoing.end(body);
     });
 
   const readBody = (request: Http.IncomingMessage): Promise<Buffer> =>
     new Promise((resolve, reject) => {
+      const declared = Number(request.headers["content-length"] ?? 0);
+      if (declared > maxBody) return reject(new BodyTooLarge());
       const chunks: Buffer[] = [];
-      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      let size = 0;
+      request.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > maxBody) {
+          request.pause();
+          reject(new BodyTooLarge());
+          return;
+        }
+        chunks.push(chunk);
+      });
       request.on("end", () => resolve(Buffer.concat(chunks)));
       request.on("error", reject);
     });
@@ -149,55 +216,63 @@ export function makeBoxGateway(options: BoxGatewayOptions): BoxGateway {
   const handleHttp: BoxGateway["handleHttp"] = async (request, response) => {
     if (!request.url?.startsWith(prefix)) return false;
     try {
-      if (!(await options.authorize(request))) return sendStatus(response, 401, "unauthorized"), true;
       const parsed = parseGatewayPath(request.url, prefix);
       if (!parsed) return sendStatus(response, 400, "bad gateway path"), true;
+      if (!(await options.authorize(request, parsed.id))) return sendStatus(response, 401, "unauthorized"), true;
       const box = options.resolveBox(parsed.id);
       if (!box) return sendStatus(response, 404, "unknown box"), true;
       const body = await readBody(request);
       let preview = await box.preview();
       let upstream = buildUpstreamUrl(preview.url, parsed.rest);
       if (!upstream) return sendStatus(response, 400, "bad gateway path"), true;
-      let reply = await requestOnce(upstream, request, preview, body);
+      let reply = await requestOnce(upstream, request, box, preview, body);
       if (reply.statusCode === 401) {
         // The preview token may have expired. Ask for a fresh one and retry once.
         reply.resume();
         preview = await box.preview();
         upstream = buildUpstreamUrl(preview.url, parsed.rest);
         if (!upstream) return sendStatus(response, 400, "bad gateway path"), true;
-        reply = await requestOnce(upstream, request, preview, body);
+        reply = await requestOnce(upstream, request, box, preview, body);
       }
       const headers: Http.OutgoingHttpHeaders = {};
       for (const [name, value] of Object.entries(reply.headers)) {
-        if (value === undefined || HOP_BY_HOP.has(name)) continue;
+        if (value === undefined || HOP_BY_HOP.has(name) || RESPONSE_DROP.has(name) || name.startsWith("access-control-")) continue;
         headers[name] = value;
       }
-      // Keep redirects inside the gateway.
       const location = reply.headers.location;
-      if (location) {
-        const base = new URL(preview.url);
-        if (location.startsWith(base.origin)) {
-          headers.location = `${prefix}${parsed.id}${location.slice(base.origin.length + (base.pathname === "/" ? 0 : base.pathname.length))}`;
-        } else if (/^[a-z][a-z0-9+.-]*:/i.test(location) || location.startsWith("//")) {
-          delete headers.location;
+      if (location !== undefined) {
+        const rewritten = rewriteRedirect(location, upstream, preview.url, prefix, parsed.id);
+        if (rewritten === undefined) {
+          reply.resume();
+          return sendStatus(response, 502, "unsafe redirect from box"), true;
         }
+        headers.location = rewritten;
       }
       response.writeHead(reply.statusCode ?? 502, headers);
       reply.pipe(response);
       reply.on("error", () => response.destroy());
       response.on("close", () => reply.destroy());
-    } catch {
+    } catch (error) {
       // Error text never includes headers or upstream details.
-      sendStatus(response, 502, "box unreachable");
+      if (error instanceof BodyTooLarge) {
+        sendStatus(response, 413, "request body too large");
+        request.destroy();
+      } else {
+        sendStatus(response, 502, "box unreachable");
+      }
     }
     return true;
   };
 
-  const connectUpstream = (url: URL, preview: CratePreview, protocols: string[]): Promise<WebSocket | "unauthorized"> =>
+  const connectUpstream = (url: URL, box: GatewayBox, preview: CratePreview, protocols: string[]): Promise<WebSocket | "unauthorized"> =>
     new Promise((resolve, reject) => {
       const wsUrl = new URL(url);
       wsUrl.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-      const socket = new WebSocket(wsUrl, protocols, { headers: preview.headers });
+      const socket = new WebSocket(wsUrl, protocols, {
+        headers: { ...(box.headers ?? {}), ...preview.headers },
+        handshakeTimeout: timeoutMs,
+        maxPayload,
+      });
       socket.once("open", () => resolve(socket));
       socket.once("unexpected-response", (_req, res) => {
         res.resume();
@@ -208,16 +283,25 @@ export function makeBoxGateway(options: BoxGatewayOptions): BoxGateway {
       socket.once("error", reject);
     });
 
+  /** Copies frames one way. Pauses the source while the target has too much queued. */
   const pipe = (from: WebSocket, to: WebSocket): void => {
+    let inFlight = 0;
+    let paused = false;
     from.on("message", (data, isBinary) => {
       if (to.readyState !== WebSocket.OPEN) return;
-      if (to.bufferedAmount > maxBuffered) {
-        // The other side is not draining. Close both instead of growing memory.
-        to.close(1013, "overloaded");
-        from.close(1013, "overloaded");
-        return;
+      const size = Array.isArray(data) ? data.reduce((n, b) => n + b.length, 0) : (data as Buffer | ArrayBuffer).byteLength;
+      inFlight += size;
+      if (!paused && inFlight > highWater) {
+        paused = true;
+        from.pause();
       }
-      to.send(data, { binary: isBinary });
+      to.send(data, { binary: isBinary }, () => {
+        inFlight -= size;
+        if (paused && inFlight <= highWater / 2) {
+          paused = false;
+          from.resume();
+        }
+      });
     });
     from.on("close", (code) => {
       if (to.readyState === WebSocket.OPEN || to.readyState === WebSocket.CONNECTING) to.close(safeCloseCode(code));
@@ -227,10 +311,18 @@ export function makeBoxGateway(options: BoxGatewayOptions): BoxGateway {
 
   const handleUpgrade: BoxGateway["handleUpgrade"] = async (request, socket, head) => {
     if (!request.url?.startsWith(prefix)) return false;
+    let upstreamSocket: WebSocket | undefined;
+    let clientGone = false;
+    socket.once("close", () => {
+      clientGone = true;
+      // The browser went away before or during the handshake: never leave the Box side open.
+      if (upstreamSocket && upstreamSocket.readyState !== WebSocket.CLOSED) upstreamSocket.terminate();
+    });
     try {
-      if (!(await options.authorize(request))) return rejectUpgrade(socket, 401, "Unauthorized"), true;
       const parsed = parseGatewayPath(request.url, prefix);
       if (!parsed) return rejectUpgrade(socket, 400, "Bad Request"), true;
+      if (!originAllowed(request.headers.origin, request)) return rejectUpgrade(socket, 403, "Forbidden"), true;
+      if (!(await options.authorize(request, parsed.id))) return rejectUpgrade(socket, 401, "Unauthorized"), true;
       const box = options.resolveBox(parsed.id);
       if (!box) return rejectUpgrade(socket, 404, "Not Found"), true;
       const protocols = String(request.headers["sec-websocket-protocol"] ?? "")
@@ -240,21 +332,40 @@ export function makeBoxGateway(options: BoxGatewayOptions): BoxGateway {
       let preview = await box.preview();
       let url = buildUpstreamUrl(preview.url, parsed.rest);
       if (!url) return rejectUpgrade(socket, 400, "Bad Request"), true;
-      let upstream = await connectUpstream(url, preview, protocols);
+      let upstream = await connectUpstream(url, box, preview, protocols);
       if (upstream === "unauthorized") {
         preview = await box.preview();
         url = buildUpstreamUrl(preview.url, parsed.rest);
         if (!url) return rejectUpgrade(socket, 400, "Bad Request"), true;
-        upstream = await connectUpstream(url, preview, protocols);
+        upstream = await connectUpstream(url, box, preview, protocols);
         if (upstream === "unauthorized") return rejectUpgrade(socket, 502, "Bad Gateway"), true;
       }
       const connected = upstream;
-      // Accept the browser only after the box accepted us, so no frames need buffering.
-      wss.handleUpgrade(request, socket, head, (client) => {
-        pipe(client, connected);
-        pipe(connected, client);
+      upstreamSocket = connected;
+      if (clientGone || socket.destroyed) {
+        connected.terminate();
+        return true;
+      }
+      // The browser gets the subprotocol the Box chose, or none.
+      const chosen = connected.protocol;
+      const wss = new WebSocketServer({
+        noServer: true,
+        maxPayload,
+        handleProtocols: (offered) => (chosen && offered.has(chosen) ? chosen : false),
       });
+      connected.on("close", () => wss.close());
+      try {
+        wss.handleUpgrade(request, socket, head, (client) => {
+          pipe(client, connected);
+          pipe(connected, client);
+          client.on("close", () => wss.close());
+        });
+      } catch {
+        connected.terminate();
+        rejectUpgrade(socket, 400, "Bad Request");
+      }
     } catch {
+      upstreamSocket?.terminate();
       rejectUpgrade(socket, 502, "Bad Gateway");
     }
     return true;

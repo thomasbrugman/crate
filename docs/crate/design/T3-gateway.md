@@ -12,6 +12,22 @@ The host crate server (the one the user runs on their laptop or server) runs a s
 - The Box's crate server keeps its own T3 auth (pairing credential). The host holds both secrets (Upstash bearer, crate pairing credential) in memory and in the host credential store (T4). Neither is ever sent to the browser.
 - Idle: the gateway only holds a Box connection while a browser tab is attached. No attached tab means no upstream connection (guardrail 1 from the design discussion). Box auto-stop is T6.
 
+## Credentials on the wire (revised after review)
+Three different credentials meet at the gateway. They must not share a header or a cookie.
+1. The user's session with the host (cookie or `Authorization` from the browser). Checked by the host. The gateway never forwards the browser's `Authorization`, `Cookie`, `Origin`, `Referer` or any `X-Forwarded-*` to the Box.
+2. The Upstash preview bearer. Sent as `Authorization: Bearer ...`, added by the gateway, consumed by the Upstash edge.
+3. The Box crate server's own pairing credential (T4 stores it). Sent as `X-Crate-Box-Credential`, a custom header the gateway adds from the host's box record (`GatewayBox.headers`), for HTTP and for the upstream WebSocket handshake. The Box's crate server must read this header, not `Authorization` and not cookies, when it runs behind a gateway. That is a small server change in T4.
+Responses from the Box are filtered: `Set-Cookie`, `WWW-Authenticate` and `Access-Control-*` are dropped, so the Box cannot plant cookies on the host origin or loosen CORS. Redirects are resolved and must stay on the Box origin and base path, then are rewritten to `/box/<id>/...`; any other redirect becomes a 502.
+
+## Same-origin decision (open for T4)
+Box pages are served from the host origin under `/box/<id>/`. Script served by a Box could call the host's own API with the user's session. Options: (a) one subdomain per box (`<id>.host`), cleanest, needs wildcard DNS and TLS; (b) keep one origin and treat the Box crate server as trusted, because it is the user's own build running the user's own code. For now (b), with: host session cookie `HttpOnly; SameSite=Strict`, `X-Content-Type-Options: nosniff` on gateway responses, and the host API refusing requests whose `Sec-Fetch-Site` is not `same-origin`/`none` for state-changing calls. T4 must decide before any hosted or multi-user setup. This is a decision for the owner when T4 starts, not a blocker for the gateway module.
+
+## Per-box authorization (T4)
+`authorize(request, boxId)` receives the box id so T4 can check that this session owns this box. Today's single-user host allows any logged-in session.
+
+## Limits
+Request body 10 MiB, upstream request and WebSocket handshake timeout 30 s, WebSocket message size 16 MiB each way. WebSocket backpressure: the sender is paused while 4 MiB is queued towards the slow side and resumed at half that. The browser WebSocket upgrade requires `Origin` to be absent or equal to the `Host` header.
+
 ## Why this is safe
 - Two independent layers protect the Box server: the Upstash bearer and the crate pairing credential. The preview URL alone gives nothing.
 - The gateway is only reachable through the host's own authentication, same as the rest of the host UI.
