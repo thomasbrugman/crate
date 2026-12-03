@@ -140,6 +140,43 @@ describe("SnapshotRegistry", () => {
     }
   });
 
+  it("keeps a per-branch pointer at the latest READY key and resolves it (T6)", async () => {
+    const { registry } = await registryIn();
+    const group = {
+      repo: "owner/repo",
+      branch: "main",
+      provider: "upstash",
+      providerAccount: "acct",
+    };
+    await registry.set("key-old", { snapshotId: "snap-old", createdAt: 1, group });
+    await registry.set("key-new", { snapshotId: "snap-new", createdAt: 2, group });
+    expect((await registry.resolveBranch("owner/repo", "main"))?.snapshotId).toBe("snap-new");
+    // An entry without a group never moves the pointer.
+    await registry.set("key-plain", { snapshotId: "snap-plain", createdAt: 3 });
+    expect((await registry.resolveBranch("owner/repo", "main"))?.snapshotId).toBe("snap-new");
+    expect(await registry.resolveBranch("owner/repo", "other")).toBeUndefined();
+  });
+
+  it("list() returns every entry for the retention sweep", async () => {
+    const { registry } = await registryIn();
+    await registry.set("key-a", { snapshotId: "snap-a", createdAt: 1 });
+    await registry.set("key-b", { snapshotId: "snap-b", createdAt: 2 });
+    expect((await registry.list()).map(({ key }) => key).sort()).toEqual(["key-a", "key-b"]);
+  });
+
+  it("drops a branch pointer whose key is missing, never follows it", async () => {
+    const { dir, registry } = await registryIn();
+    await writeFile(
+      join(dir, "snapshots.json"),
+      JSON.stringify({
+        version: 1,
+        entries: { "key-a": { snapshotId: "snap-a", createdAt: 1 } },
+        branches: { "owner/repo#main": "key-missing" },
+      }),
+    );
+    expect(await registry.resolveBranch("owner/repo", "main")).toBeUndefined();
+  });
+
   it("treats a __proto__ key as a plain entry, not a prototype mutation", async () => {
     const { dir, registry } = await registryIn();
     await writeFile(

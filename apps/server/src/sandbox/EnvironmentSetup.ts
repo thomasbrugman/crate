@@ -17,6 +17,7 @@
 import { createHash } from "node:crypto";
 
 import type { CrateBox, CrateRunResult, CrateSandboxProvider } from "./SandboxProvider.ts";
+import type { SnapshotJournal } from "./SnapshotJournal.ts";
 import { computeSnapshotKey, type SnapshotKeyParts, type SnapshotRegistry } from "./SnapshotRegistry.ts";
 
 export const DEFAULT_WORKDIR = "/workspace/repo";
@@ -152,6 +153,17 @@ export interface EnvironmentSetupInput {
   /** The project's t3.json setup script command, when the repo has one. */
   readonly setupScript?: string;
   readonly snapshotPrefix?: string;
+  /**
+   * T6: rebuild even when a matching ready entry exists (manual refresh for rotted apt
+   * caches and toolchains). Without force, a matching ready entry is reused.
+   */
+  readonly force?: boolean;
+  /** T6: every created snapshot id is journaled the moment it exists. */
+  readonly journal?: SnapshotJournal;
+  /** T6: grace period before a replaced snapshot is deleted. Default 24h. */
+  readonly deleteGraceMs?: number;
+  /** T6: keep the latest N ready snapshots per repo+branch+provider+account. Default 3. */
+  readonly keepReady?: number;
 }
 
 export interface EnvironmentSetupResult {
@@ -329,7 +341,7 @@ async function setupEnvironmentInner(
   input: EnvironmentSetupInput,
   key: string,
 ): Promise<EnvironmentSetupResult> {
-  const existing = await input.registry.get(key);
+  const existing = input.force ? undefined : await input.registry.get(key);
   if (existing) {
     // A registry entry is only a hint: reuse it only if the provider still has the snapshot.
     if (await input.provider.hasSnapshot(existing.snapshotId)) {
@@ -345,6 +357,7 @@ async function setupEnvironmentInner(
   const deleteCloneSnapshot = async () => {
     if (cloneSnapshotId) {
       await input.provider.deleteSnapshot(cloneSnapshotId).catch(() => undefined);
+      await input.journal?.remove(cloneSnapshotId).catch(() => undefined);
       cloneSnapshotId = undefined;
     }
   };
@@ -394,6 +407,7 @@ async function setupEnvironmentInner(
         await scanBoxForSecrets(cloneBox, { GITHUB_TOKEN: input.gitToken }, [workdir]);
       }
       cloneSnapshotId = await cloneBox.snapshot(`${prefix}-clone`);
+      await input.journal?.record(cloneSnapshotId, "building", Date.now());
     } finally {
       await cloneBox.destroy().catch(() => undefined);
     }
@@ -413,21 +427,91 @@ async function setupEnvironmentInner(
       }
       await cleanupBox(buildBox, BUILD_CLEANUP_COMMAND);
       snapshotId = await buildBox.snapshot(`${prefix}-${key.slice(0, 12)}`);
+      await input.journal?.record(snapshotId, "building", Date.now());
     } finally {
       await buildBox.destroy().catch(() => undefined);
     }
 
+    const now = Date.now();
+    const graceMs = input.deleteGraceMs ?? 24 * 60 * 60 * 1000;
     try {
-      await input.registry.set(key, { snapshotId, createdAt: Date.now() });
+      // Intent before the swap: the OLD snapshot becomes delete-pending (with its grace
+      // period) BEFORE the registry aims at the new one, so a crash cannot orphan it.
+      const replaced = await input.registry.get(key);
+      if (replaced && replaced.snapshotId !== snapshotId) {
+        await input.journal?.ensureDeletePending(replaced.snapshotId, now + graceMs, now);
+      }
+      await input.registry.set(key, {
+        snapshotId,
+        createdAt: now,
+        group: {
+          repo: input.keyParts.repo.toLowerCase(),
+          branch: input.keyParts.branch,
+          provider: input.keyParts.provider,
+          providerAccount: input.keyParts.providerAccount,
+        },
+      });
     } catch (cause) {
       // The snapshot is unreachable without its registry entry: delete it rather than leak it.
       await input.provider.deleteSnapshot(snapshotId).catch(() => undefined);
+      await input.journal?.remove(snapshotId).catch(() => undefined);
       throw cause;
+    }
+    await input.journal?.markReady(snapshotId);
+
+    // Retention cap: keep the latest keepReady ready snapshots per group; overflow becomes
+    // delete-pending with the same grace period.
+    if (input.journal) {
+      const keep = input.keepReady ?? 3;
+      const entries = await input.registry.list();
+      const sameGroup = entries
+        .filter(
+          ({ entry }) =>
+            entry.group &&
+            entry.group.repo === input.keyParts.repo.toLowerCase() &&
+            entry.group.branch === input.keyParts.branch &&
+            entry.group.provider === input.keyParts.provider &&
+            entry.group.providerAccount === input.keyParts.providerAccount,
+        )
+        .sort((a, b) => b.entry.createdAt - a.entry.createdAt);
+      for (const overflow of sameGroup.slice(keep)) {
+        if (overflow.entry.snapshotId === snapshotId) {
+          continue; // Never retire the snapshot this build just made ready.
+        }
+        await input.journal.ensureDeletePending(
+          overflow.entry.snapshotId,
+          now + graceMs,
+          overflow.entry.createdAt,
+        );
+        await input.registry.remove(overflow.key);
+      }
+      // Delete-after-swap sweep: only journaled ids whose grace period elapsed, one by one.
+      await sweepSnapshots(input.provider, input.journal);
     }
     return { key, snapshotId, reused: false };
   } catch (cause) {
     await deleteCloneSnapshot();
     throw cause;
+  }
+}
+
+/**
+ * T6: delete every journaled snapshot whose grace period has elapsed, one recorded id at a
+ * time. Never a list-and-delete over the provider account, never a hasSnapshot probe (on
+ * Upstash that creates a throwaway Box per call). Failures stay journaled and retry at the
+ * next sweep (server start and after every swap).
+ */
+export async function sweepSnapshots(
+  provider: CrateSandboxProvider,
+  journal: SnapshotJournal,
+): Promise<void> {
+  for (const record of await journal.due(Date.now())) {
+    try {
+      await provider.deleteSnapshot(record.id);
+      await journal.remove(record.id);
+    } catch {
+      // Stays journaled; the next sweep retries.
+    }
   }
 }
 

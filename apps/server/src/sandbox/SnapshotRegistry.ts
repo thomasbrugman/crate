@@ -62,18 +62,33 @@ export function computeSnapshotKey(parts: SnapshotKeyParts): string {
   return createHash("sha256").update(JSON.stringify(stable)).digest("hex");
 }
 
+/** Grouping facts for retention: keep the latest N READY snapshots per group. */
+export interface SnapshotGroup {
+  readonly repo: string;
+  readonly branch: string;
+  readonly provider: string;
+  readonly providerAccount: string;
+}
+
 export interface SnapshotEntry {
   readonly snapshotId: string;
   readonly createdAt: number;
+  readonly group?: SnapshotGroup;
 }
 
 interface RegistryData {
   version: 1;
   entries: Record<string, SnapshotEntry>;
+  /** Per-branch pointer (T6): `repo#branch` -> the latest READY snapshot key for it. */
+  branches: Record<string, string>;
 }
 
 function emptyData(): RegistryData {
-  return { version: 1, entries: Object.create(null) as Record<string, SnapshotEntry> };
+  return {
+    version: 1,
+    entries: Object.create(null) as Record<string, SnapshotEntry>,
+    branches: Object.create(null) as Record<string, string>,
+  };
 }
 
 function parse(raw: string): RegistryData {
@@ -94,9 +109,40 @@ function parse(raw: string): RegistryData {
     ) {
       throw new Error("bad entry shape");
     }
-    entries[key] = { snapshotId: entry.snapshotId, createdAt: entry.createdAt };
+    const group = (entry as { group?: unknown }).group;
+    entries[key] = {
+      snapshotId: entry.snapshotId,
+      createdAt: entry.createdAt,
+      ...(isGroup(group) ? { group } : {}),
+    };
   }
-  return { version: 1, entries };
+  const branches = Object.create(null) as Record<string, string>;
+  const rawBranches = (data as { branches?: unknown }).branches;
+  if (rawBranches !== undefined) {
+    if (typeof rawBranches !== "object" || rawBranches === null) {
+      throw new Error("branches shape");
+    }
+    for (const [pointer, key] of Object.entries(rawBranches)) {
+      if (typeof key !== "string" || !(key in entries)) {
+        continue; // A dangling pointer is dropped, never followed.
+      }
+      branches[pointer] = key;
+    }
+  }
+  return { version: 1, entries, branches };
+}
+
+function isGroup(value: unknown): value is SnapshotGroup {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const group = value as Record<string, unknown>;
+  return (
+    typeof group.repo === "string" &&
+    typeof group.branch === "string" &&
+    typeof group.provider === "string" &&
+    typeof group.providerAccount === "string"
+  );
 }
 
 /** In-process serialization per registry path. */
@@ -119,8 +165,28 @@ export class SnapshotRegistry {
     return this.withLock(async () => {
       const data = await this.load();
       data.entries[key] = entry;
+      if (entry.group) {
+        // The per-branch pointer always aims at the latest READY key (T6).
+        data.branches[`${entry.group.repo}#${entry.group.branch}`] = key;
+      }
       await this.save(data);
     });
+  }
+
+  /** The latest READY entry for a branch, when any build for it ever succeeded (T6). */
+  resolveBranch(repo: string, branch: string): Promise<SnapshotEntry | undefined> {
+    return this.withLock(async () => {
+      const data = await this.load();
+      const key = data.branches[`${repo}#${branch}`];
+      return key ? data.entries[key] : undefined;
+    });
+  }
+
+  /** Every entry, for the retention sweep (T6). */
+  list(): Promise<Array<{ key: string; entry: SnapshotEntry }>> {
+    return this.withLock(async () =>
+      Object.entries((await this.load()).entries).map(([key, entry]) => ({ key, entry })),
+    );
   }
 
   remove(key: string): Promise<void> {
