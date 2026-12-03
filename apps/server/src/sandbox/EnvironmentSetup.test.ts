@@ -19,22 +19,26 @@ afterAll(async () => {
 });
 
 const TOKEN = "ghp_secret_token_value_123";
+const SHA = "0123456789abcdef0123456789abcdef01234567";
 
 const keyParts: SnapshotKeyParts = {
   provider: "fake",
+  providerAccount: "acct-1",
   hostUser: "thomas",
   repo: "acme/app",
   branch: "main",
-  commitSha: "0123456789abcdef0123456789abcdef01234567",
+  commitSha: SHA,
   lockfileHashes: { "pnpm-lock.yaml": "lockhash" },
   setupScriptHash: "scripthash",
   crateBuild: "0.0.0-test",
+  install: ["pnpm install --frozen-lockfile", "pnpm build:server"],
+  workdir: "/workspace/repo",
 };
 
-function recordingProvider(opts: { failScan?: boolean; failClone?: boolean } = {}) {
+function recordingProvider(opts: { failScan?: boolean; failClone?: boolean; hasSnapshots?: boolean } = {}) {
   const log: string[] = [];
   const files: Array<{ path: string; contents: string }> = [];
-  const state = { destroyed: 0 };
+  const state = { destroyed: 0, created: 0 };
   const makeBox = (tag: string): CrateBox => ({
     start: async () => {
       throw new Error("the crate server must never start in a setup box");
@@ -42,11 +46,17 @@ function recordingProvider(opts: { failScan?: boolean; failClone?: boolean } = {
     preview: async () => ({ url: "", headers: {} }),
     run: async (command) => {
       log.push(`${tag}:run:${command}`);
-      if (opts.failClone && command.includes("git clone")) {
+      if (opts.failClone && command.includes("git ") && command.includes(" clone ")) {
         return { ok: false, stdout: "", stderr: "clone denied" };
       }
-      if (opts.failScan && command.includes("crate-scan.sh")) {
+      if (opts.failScan && command.startsWith("sh /tmp/crate-scan.sh")) {
         return { ok: false, stdout: "", stderr: "secret material found" };
+      }
+      if (command.includes("sha256sum") && command.includes("pnpm-lock.yaml")) {
+        return { ok: true, stdout: "lockhash  pnpm-lock.yaml\n", stderr: "" };
+      }
+      if (command.includes("sha256sum") && command.includes("t3.json")) {
+        return { ok: true, stdout: "scripthash  /workspace/repo/t3.json\n", stderr: "" };
       }
       return { ok: true, stdout: "", stderr: "" };
     },
@@ -67,12 +77,20 @@ function recordingProvider(opts: { failScan?: boolean; failClone?: boolean } = {
   const provider: CrateSandboxProvider = {
     name: "fake",
     create: async (options) => {
+      state.created++;
       log.push(`create:${JSON.stringify(options ?? null)}`);
       return makeBox("clone");
     },
     fromSnapshot: async (id) => {
       log.push(`fromSnapshot:${id}`);
       return makeBox("build");
+    },
+    hasSnapshot: async () => {
+      log.push("hasSnapshot");
+      return opts.hasSnapshots ?? true;
+    },
+    deleteSnapshot: async (id) => {
+      log.push(`deleteSnapshot:${id}`);
     },
   };
   return { provider, log, files, state };
@@ -87,13 +105,20 @@ function inputFor(
     provider,
     registry,
     keyParts,
-    cloneUrl: "https://github.com/acme/app.git",
     gitToken: TOKEN,
-    install: ["pnpm install --frozen-lockfile", "pnpm build:server"],
     setupScript: "pnpm setup:project",
     ...overrides,
   };
 }
+
+const failureOf = async (run: () => unknown): Promise<Error> => {
+  try {
+    await run();
+  } catch (e) {
+    return e as Error;
+  }
+  throw new Error("expected the setup to fail");
+};
 
 describe("setupEnvironment", () => {
   it("builds a snapshot in two boxes and registers the final one", async () => {
@@ -109,28 +134,33 @@ describe("setupEnvironment", () => {
     // not in a written file, not in the build box at all.
     expect(log[0]).toBe(`create:${JSON.stringify({ secrets: { GITHUB_TOKEN: TOKEN } })}`);
     const everything = log.join("\n") + files.map((file) => file.contents).join("\n");
-    const tokenOccurrences = everything.split(TOKEN).length - 1;
-    expect(tokenOccurrences).toBe(1); // only the create line above
+    expect(everything.split(TOKEN).length - 1).toBe(1);
 
-    // Order: askpass before clone, checkout in the clone box, scan before its snapshot,
-    // build box from the clone snapshot, install and setup script there, never a server start.
-    const cloneRun = log.findIndex((line) => line.includes("git clone"));
-    expect(log[cloneRun - 2]).toBe("clone:write:/tmp/crate-git-askpass.sh");
-    expect(log[cloneRun - 1]).toBe("clone:run:chmod 700 /tmp/crate-git-askpass.sh");
-    expect(log[cloneRun]).toContain("GIT_ASKPASS=/tmp/crate-git-askpass.sh");
-    expect(log.some((line) => line === `clone:run:git -C /workspace/repo checkout ${keyParts.commitSha}`)).toBe(true);
-    const scan = log.findIndex((line) => line.includes("crate-scan.sh") && line.startsWith("clone:run:sh"));
+    // Clone auth: credential helpers cleared, helper pinned to github.com, prompt disabled,
+    // URL built from the repo name, detached checkout of the full SHA.
+    const cloneRun = log.find((line) => line.includes(" clone "));
+    expect(cloneRun).toContain("GIT_TERMINAL_PROMPT=0");
+    expect(cloneRun).toContain("-c credential.helper=");
+    expect(cloneRun).toContain("credential.https://github.com.helper=!/tmp/crate-git-credential.sh");
+    expect(cloneRun).toContain("clone -- 'https://github.com/acme/app.git' '/workspace/repo'");
+    expect(log.some((line) => line.includes(`checkout --detach '${SHA}'`))).toBe(true);
+
+    // The key is verified against the checkout, the scan runs before the clone snapshot, the
+    // build box starts from it, the clone snapshot is deleted, both boxes are destroyed.
+    expect(log.some((line) => line.includes("sha256sum") && line.includes("pnpm-lock.yaml"))).toBe(true);
+    const scan = log.findIndex((line) => line === "clone:run:sh /tmp/crate-scan.sh GITHUB_TOKEN");
     const cloneSnap = log.findIndex((line) => line.startsWith("clone:snapshot:"));
     expect(scan).toBeGreaterThan(-1);
     expect(scan).toBeLessThan(cloneSnap);
     expect(log).toContain("fromSnapshot:clone-snap-id");
-    expect(log).toContain("build:run:cd /workspace/repo && pnpm install --frozen-lockfile");
-    expect(log).toContain("build:run:cd /workspace/repo && pnpm setup:project");
-    expect(log.some((line) => line.startsWith("build:snapshot:"))).toBe(true);
+    expect(log).toContain("deleteSnapshot:clone-snap-id");
+    expect(log).toContain("build:run:cd '/workspace/repo' && pnpm install --frozen-lockfile");
+    expect(log).toContain("build:run:cd '/workspace/repo' && pnpm setup:project");
     expect(state.destroyed).toBe(2);
+    expect(state.created).toBe(1);
   });
 
-  it("reuses the registered snapshot for a known key without creating a box", async () => {
+  it("reuses the registered snapshot when the provider still has it", async () => {
     const { provider, log } = recordingProvider();
     const registry = await registryIn();
     const first = await setupEnvironment(inputFor(provider, registry));
@@ -138,7 +168,29 @@ describe("setupEnvironment", () => {
     const second = await setupEnvironment(inputFor(provider, registry));
     expect(second.reused).toBe(true);
     expect(second.snapshotId).toBe(first.snapshotId);
-    expect(log).toEqual([]);
+    expect(log).toEqual(["hasSnapshot"]);
+  });
+
+  it("rebuilds when the provider no longer has the registered snapshot", async () => {
+    const { provider, log } = recordingProvider({ hasSnapshots: false });
+    const registry = await registryIn();
+    await registry.set("unused", { snapshotId: "gone", createdAt: 1 });
+    const key = (await import("./SnapshotRegistry.ts")).computeSnapshotKey(keyParts);
+    await registry.set(key, { snapshotId: "gone", createdAt: 1 });
+    const result = await setupEnvironment(inputFor(provider, registry));
+    expect(result.reused).toBe(false);
+    expect(log.some((line) => line.startsWith("create:"))).toBe(true);
+  });
+
+  it("shares one in-flight build between concurrent callers", async () => {
+    const { provider, state } = recordingProvider();
+    const registry = await registryIn();
+    const [a, b] = await Promise.all([
+      setupEnvironment(inputFor(provider, registry)),
+      setupEnvironment(inputFor(provider, registry)),
+    ]);
+    expect(a.snapshotId).toBe(b.snapshotId);
+    expect(state.created).toBe(1);
   });
 
   it("refuses the snapshot when the scan finds secret material", async () => {
@@ -160,29 +212,53 @@ describe("setupEnvironment", () => {
     expect(log.some((line) => line.includes(":snapshot:"))).toBe(false);
   });
 
-  it("clones a public repo without a token, askpass or scan", async () => {
+  it("clones a public repo without a token, credential helper or scan", async () => {
     const { provider, log, files } = recordingProvider();
     const registry = await registryIn();
     const { gitToken: _omit, ...rest } = inputFor(provider, registry);
     const result = await setupEnvironment(rest);
     expect(result.reused).toBe(false);
     expect(log[0]).toBe("create:null");
-    expect(files.some((file) => file.path.includes("askpass"))).toBe(false);
+    expect(files.some((file) => file.path.includes("credential"))).toBe(false);
     expect(log.some((line) => line.includes("run:sh /tmp/crate-scan.sh"))).toBe(false);
-    expect(log.some((line) => line.includes("GIT_ASKPASS="))).toBe(false);
+    const cloneRun = log.find((line) => line.includes(" clone "));
+    expect(cloneRun).toContain("-c credential.helper=");
+    expect(cloneRun).not.toContain("github.com.helper");
   });
 
-  it("rejects unsafe clone URLs and commit SHAs before creating a box", async () => {
+  it("rejects unsafe input without echoing it and before creating a box", async () => {
     const { provider, log } = recordingProvider();
     const registry = await registryIn();
-    await expect(
-      setupEnvironment(inputFor(provider, registry, { cloneUrl: "https://github.com/x/y.git; rm -rf /" })),
-    ).rejects.toThrow(/cloneUrl/);
+    const badRepo = "acme/app; rm -rf /";
+    const err1 = await failureOf(() =>
+      setupEnvironment(inputFor(provider, registry, { keyParts: { ...keyParts, repo: badRepo } })),
+    );
+    expect(err1.message).toMatch(/owner\/name/);
+    expect(err1.message).not.toContain("rm -rf");
+    const err2 = await failureOf(() =>
+      setupEnvironment(inputFor(provider, registry, { keyParts: { ...keyParts, commitSha: "abc" } })),
+    );
+    expect(err2.message).toMatch(/40-hex/);
+    const err3 = await failureOf(() =>
+      setupEnvironment(
+        inputFor(provider, registry, { keyParts: { ...keyParts, workdir: "/workspace/$(whoami)" } }),
+      ),
+    );
+    expect(err3.message).toMatch(/workdir/);
+    expect(err3.message).not.toContain("whoami");
+    expect(log).toEqual([]);
+  });
+
+  it("fails the build when the checkout does not match the key", async () => {
+    const { provider, state } = recordingProvider();
+    const registry = await registryIn();
     await expect(
       setupEnvironment(
-        inputFor(provider, registry, { keyParts: { ...keyParts, commitSha: "main; echo pwn" } }),
+        inputFor(provider, registry, {
+          keyParts: { ...keyParts, lockfileHashes: { "pnpm-lock.yaml": "different" } },
+        }),
       ),
-    ).rejects.toThrow(/commitSha/);
-    expect(log).toEqual([]);
+    ).rejects.toThrow(/does not match the checked-out commit/);
+    expect(state.destroyed).toBe(1);
   });
 });

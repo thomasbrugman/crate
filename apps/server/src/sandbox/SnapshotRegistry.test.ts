@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
@@ -31,6 +31,8 @@ const parts: SnapshotKeyParts = {
   lockfileHashes: { "pnpm-lock.yaml": "lockhash" },
   setupScriptHash: "scripthash",
   crateBuild: "0.0.0-test",
+  install: ["pnpm install --frozen-lockfile"],
+  workdir: "/workspace/repo",
 };
 
 describe("computeSnapshotKey", () => {
@@ -61,6 +63,8 @@ describe("computeSnapshotKey", () => {
       { lockfileHashes: { "pnpm-lock.yaml": "other" } },
       { setupScriptHash: "other" },
       { crateBuild: "0.0.1-test" },
+      { install: ["pnpm install"] },
+      { workdir: "/workspace/other" },
     ];
     for (const variant of variants) {
       expect(computeSnapshotKey({ ...parts, ...variant })).not.toBe(base);
@@ -101,20 +105,48 @@ describe("SnapshotRegistry", () => {
     expect(mode).toBe(0o600);
   });
 
-  it("fails loudly on invalid JSON and keeps the file untouched", async () => {
+  it("moves a corrupt file aside and continues empty (it is a cache)", async () => {
     const { dir, registry } = await registryIn();
     const path = join(dir, "snapshots.json");
     await writeFile(path, "not json");
-    await expect(registry.get("key1")).rejects.toThrow(/not valid JSON/);
-    expect(await readFile(path, "utf8")).toBe("not json");
+    expect(await registry.get("key1")).toBeUndefined();
+    const names = await readdir(dir);
+    expect(names.some((name) => name.startsWith("snapshots.json.corrupt-"))).toBe(true);
+    // The registry recovers: a new write works after the corrupt file was moved aside.
+    await registry.set("key1", { snapshotId: "snap-1", createdAt: 1 });
+    expect((await registry.get("key1"))?.snapshotId).toBe("snap-1");
   });
 
-  it("fails loudly on a bad entry shape", async () => {
+  it("moves a file with a bad entry shape aside as well", async () => {
     const { dir, registry } = await registryIn();
     await writeFile(
       join(dir, "snapshots.json"),
       JSON.stringify({ version: 1, entries: { key1: { snapshotId: 42 } } }),
     );
-    await expect(registry.get("key1")).rejects.toThrow(/bad shape/);
+    expect(await registry.get("key1")).toBeUndefined();
+    const names = await readdir(dir);
+    expect(names.some((name) => name.startsWith("snapshots.json.corrupt-"))).toBe(true);
+  });
+
+  it("serializes concurrent writes without losing entries", async () => {
+    const { registry } = await registryIn();
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        registry.set(`key-${i}`, { snapshotId: `snap-${i}`, createdAt: i }),
+      ),
+    );
+    for (let i = 0; i < 20; i++) {
+      expect((await registry.get(`key-${i}`))?.snapshotId).toBe(`snap-${i}`);
+    }
+  });
+
+  it("treats a __proto__ key as a plain entry, not a prototype mutation", async () => {
+    const { dir, registry } = await registryIn();
+    await writeFile(
+      join(dir, "snapshots.json"),
+      JSON.stringify({ version: 1, entries: { __proto__: { snapshotId: "x", createdAt: 1 } } }),
+    );
+    expect(await registry.get("key1")).toBeUndefined();
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 });

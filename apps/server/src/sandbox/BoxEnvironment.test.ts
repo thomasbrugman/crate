@@ -45,6 +45,8 @@ function fakeProvider(
       return box;
     },
     fromSnapshot: async () => box,
+    hasSnapshot: async () => true,
+    deleteSnapshot: async () => undefined,
   };
   return { provider, log };
 }

@@ -245,6 +245,8 @@ it.effect("session secrets reach the box as SDK secrets only, never env or the s
           return box;
         },
         fromSnapshot: async () => box,
+        hasSnapshot: async () => true,
+        deleteSnapshot: async () => undefined,
       };
       yield* Effect.promise(() => startBoxEnvironment({ provider, serverCommand: "crate serve", secrets }));
       assert.deepStrictEqual(created, [{ secrets: { ANTHROPIC_API_KEY: SECRET } }]);
