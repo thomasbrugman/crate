@@ -47,7 +47,8 @@ Blocked by: T1. Done when: a dry run reports the next merge and opens a PR.
 ## T9. Self-hosting docs
 
 Docs for `crate` and `crate serve` on a laptop or a server, env vars, provider keys.
-Blocked by: T5.
+Status: done (docs/crate/SELF-HOSTING.md).
+Blocked by: none.
 
 ## T10. Branding
 
