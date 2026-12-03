@@ -35,14 +35,20 @@ export interface BoxEnvironment {
 /** Start the crate server in a box the caller already created (e.g. one from a snapshot). */
 export async function startServerInBox(
   box: CrateBox,
-  options: { serverCommand: string; cwd?: string; readyTimeoutMs?: number },
+  options: {
+    serverCommand: string;
+    cwd?: string;
+    readyTimeoutMs?: number;
+    /** Non-secret process env for the server (and every git child it spawns). PORT is always set by us. */
+    env?: Record<string, string>;
+  },
 ): Promise<{ preview: CratePreview; logs(): Promise<string>; stop(): Promise<void> }> {
   let server: CrateProcess | undefined;
   try {
     server = await box.start(options.serverCommand, {
       name: "crate-server",
       ...(options.cwd ? { cwd: options.cwd } : {}),
-      env: { PORT: String(BOX_SERVER_PORT) },
+      env: { ...options.env, PORT: String(BOX_SERVER_PORT) },
       readyPort: BOX_SERVER_PORT,
       readyTimeoutMs: options.readyTimeoutMs ?? 60_000,
     });
@@ -61,10 +67,10 @@ export async function startServerInBox(
   }
 }
 
-export async function startBoxEnvironment(
-  options: BoxEnvironmentOptions,
-): Promise<BoxEnvironment> {
-  const box: CrateBox = await options.provider.create(options.secrets ? { secrets: options.secrets } : {});
+export async function startBoxEnvironment(options: BoxEnvironmentOptions): Promise<BoxEnvironment> {
+  const box: CrateBox = await options.provider.create(
+    options.secrets ? { secrets: options.secrets } : {},
+  );
   try {
     const server = await startServerInBox(box, options);
     return {

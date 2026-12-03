@@ -20,11 +20,13 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import {
   CREDENTIAL_HELPER_SCRIPT,
   SCAN_SCRIPT,
+  SESSION_CREDENTIAL_HELPER_SCRIPT,
   TOKEN_PATH,
   scanBoxForSecrets,
   scanPatterns,
 } from "./EnvironmentSetup.ts";
 import { makeUpstashProvider } from "./SandboxProvider.ts";
+import { SERVER_GIT_ENV } from "./SessionStart.ts";
 
 const execFileAsync = promisify(execFile);
 const dirs: string[] = [];
@@ -70,17 +72,53 @@ describe("git credential helper script (real execution)", () => {
     expect(res.stdout).toBe(`username=x-access-token\npassword=${SECRET}\n`);
   });
 
-  it(
-    "answers with an empty password when the token file is missing, never a literal name",
-    async () => {
-      const dir = await tempDir();
-      const helper = await writeScript(dir, "helper.sh", CREDENTIAL_HELPER_SCRIPT);
-      await rm(TOKEN_PATH, { force: true });
-      const res = await runScript(helper, ["get"], { GITHUB_TOKEN: "not-the-source" });
-      expect(res.code).toBe(0);
-      expect(res.stdout).toBe("username=x-access-token\npassword=\n");
-    },
-  );
+  it("answers with an empty password when the token file is missing, never a literal name", async () => {
+    const dir = await tempDir();
+    const helper = await writeScript(dir, "helper.sh", CREDENTIAL_HELPER_SCRIPT);
+    await rm(TOKEN_PATH, { force: true });
+    const res = await runScript(helper, ["get"], { GITHUB_TOKEN: "not-the-source" });
+    expect(res.code).toBe(0);
+    expect(res.stdout).toBe("username=x-access-token\npassword=\n");
+  });
+});
+
+describe("session git auth for the crate server's own git (real git)", () => {
+  const SESSION_HELPER = "/tmp/crate-git-credential.sh";
+  const fill = async (host: string, env: Record<string, string>) => {
+    const child = execFileAsync("git", ["credential", "fill"], {
+      env: { ...process.env, HOME: "/nonexistent-crate-home", ...env },
+    });
+    child.child.stdin?.end(`protocol=https\nhost=${host}\n\n`);
+    try {
+      const { stdout } = await child;
+      return { code: 0, stdout };
+    } catch (error) {
+      return { code: (error as { code?: number }).code ?? -1, stdout: "" };
+    }
+  };
+
+  it("hands github.com the token from the secret env, and no other host", async () => {
+    await writeFile(SESSION_HELPER, SESSION_CREDENTIAL_HELPER_SCRIPT, { mode: 0o700 });
+    try {
+      const env = { ...SERVER_GIT_ENV, GITHUB_TOKEN: SECRET };
+      const github = await fill("github.com", env);
+      expect(github.code).toBe(0);
+      expect(github.stdout).toContain(`password=${SECRET}`);
+      const other = await fill("example.com", env);
+      expect(other.code).not.toBe(0);
+      expect(other.stdout).not.toContain(SECRET);
+    } finally {
+      await rm(SESSION_HELPER, { force: true });
+    }
+  });
+
+  it("prints nothing without a token, so git fails instead of prompting", async () => {
+    const dir = await tempDir();
+    const helper = await writeScript(dir, "helper.sh", SESSION_CREDENTIAL_HELPER_SCRIPT);
+    const res = await runScript(helper, ["get"], { GITHUB_TOKEN: "" });
+    expect(res.code).toBe(0);
+    expect(res.stdout).toBe("");
+  });
 });
 
 describe("scanPatterns (host-side pattern builder)", () => {
@@ -155,7 +193,11 @@ describe("scan script (real execution in a temp dir)", () => {
 
   it("detects the value inside a binary file (grep -a)", async () => {
     const { root, script, patterns } = await scannedDir();
-    const blob = Buffer.concat([Buffer.from([0, 1, 2, 0]), Buffer.from(SECRET), Buffer.from([0, 255])]);
+    const blob = Buffer.concat([
+      Buffer.from([0, 1, 2, 0]),
+      Buffer.from(SECRET),
+      Buffer.from([0, 255]),
+    ]);
     await writeFile(join(root, "leak.bin"), blob);
     const res = await runScript(script, [patterns], { CRATE_SCAN_ROOTS: root });
     expect(res.code).toBe(1);
@@ -213,9 +255,9 @@ describe("scan script (real execution in a temp dir)", () => {
       resume: async () => undefined,
       destroy: async () => undefined,
     };
-    await expect(
-      scanBoxForSecrets(fakeBox, { "lower case; rm -rf /": "x" }),
-    ).rejects.toThrow(/env names/);
+    await expect(scanBoxForSecrets(fakeBox, { "lower case; rm -rf /": "x" })).rejects.toThrow(
+      /env names/,
+    );
     // An empty record is a no-op (nothing secret was ever in the box).
     await scanBoxForSecrets(fakeBox, {});
   });

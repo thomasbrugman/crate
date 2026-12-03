@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { computeSetupKey } from "./EnvironmentSetup.ts";
 import type { CrateBox, CrateSandboxProvider } from "./SandboxProvider.ts";
-import { startSession, type SessionStartInput } from "./SessionStart.ts";
+import { SERVER_GIT_ENV, startSession, type SessionStartInput } from "./SessionStart.ts";
 import { SnapshotJournal } from "./SnapshotJournal.ts";
 import { SnapshotRegistry, type SnapshotKeyParts } from "./SnapshotRegistry.ts";
 
@@ -64,9 +64,10 @@ function recordingProvider(
   const files: Array<{ path: string; contents: string }> = [];
   const state = { destroyed: 0, started: 0, restores: 0 };
   const makeBox = (): CrateBox => ({
-    start: async (command, _options) => {
+    start: async (command, options) => {
       state.started++;
       log.push(`start:${command}`);
+      log.push(`startenv:${JSON.stringify(options?.env ?? {})}`);
       if (opts.failStart) {
         throw new Error("server did not become ready");
       }
@@ -78,7 +79,10 @@ function recordingProvider(
         logs: async () => "server logs",
       };
     },
-    preview: async () => ({ url: "https://preview.example", headers: { authorization: "Bearer x" } }),
+    preview: async () => ({
+      url: "https://preview.example",
+      headers: { authorization: "Bearer x" },
+    }),
     run: async (command) => {
       log.push(`run:${command}`);
       if (command.includes("ls-files")) {
@@ -150,7 +154,10 @@ function inputFor(
 }
 
 async function registered(registry: SnapshotRegistry): Promise<void> {
-  await registry.set(computeSetupKey(keyParts, SETUP_SCRIPT), { snapshotId: "snap-1", createdAt: 1 });
+  await registry.set(computeSetupKey(keyParts, SETUP_SCRIPT), {
+    snapshotId: "snap-1",
+    createdAt: 1,
+  });
 }
 
 describe("startSession", () => {
@@ -250,6 +257,29 @@ describe("startSession", () => {
     expect(checkout).toContain("checkout -B 'main' 'origin/main'");
   });
 
+  it("gives the crate server's own git processes the same pinned helper through env, with no secret in it", async () => {
+    const { provider, log } = recordingProvider();
+    const registry = await registryIn();
+    await registered(registry);
+    await startSession(inputFor(provider, registry));
+    const line = log.find((entry) => entry.startsWith("startenv:"))!;
+    const env = JSON.parse(line.slice("startenv:".length)) as Record<string, string>;
+    expect(env).toMatchObject(SERVER_GIT_ENV);
+    expect(env.GIT_CONFIG_VALUE_1).toBe("!/tmp/crate-git-credential.sh");
+    expect(line).not.toContain(TOKEN);
+    expect(line).not.toContain("sk-test-secret-value-123");
+  });
+
+  it("adds no git env to the server without a GITHUB_TOKEN secret", async () => {
+    const { provider, log } = recordingProvider();
+    const registry = await registryIn();
+    await registered(registry);
+    await startSession(
+      inputFor(provider, registry, { secrets: { ANTHROPIC_API_KEY: "sk-test-secret-value-123" } }),
+    );
+    expect(log.find((entry) => entry.startsWith("startenv:"))).toBe(`startenv:{"PORT":"3773"}`);
+  });
+
   it("uses no credential helper and no token flags without a GITHUB_TOKEN secret", async () => {
     const { provider, log, files } = recordingProvider();
     const registry = await registryIn();
@@ -295,10 +325,7 @@ describe("startSession", () => {
       inputFor(provider, registry, { secrets: { AWS_SECRET_ACCESS_KEY: "x" } }),
       /secrets/,
     );
-    await rejects(
-      inputFor(provider, registry, { secrets: { lowercase: "x" } }),
-      /secrets/,
-    );
+    await rejects(inputFor(provider, registry, { secrets: { lowercase: "x" } }), /secrets/);
     expect(log).toEqual([]);
   });
 

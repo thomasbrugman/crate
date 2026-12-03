@@ -23,7 +23,7 @@ import { createHash } from "node:crypto";
 
 import { startServerInBox, type BoxEnvironment } from "./BoxEnvironment.ts";
 import { PROVIDER_ENV, REPO_TOKEN_ENV } from "./CredentialStore.ts";
-import { CREDENTIAL_HELPER_SCRIPT, computeSetupKey } from "./EnvironmentSetup.ts";
+import { SESSION_CREDENTIAL_HELPER_SCRIPT, computeSetupKey } from "./EnvironmentSetup.ts";
 import type { CrateBox, CrateSandboxProvider } from "./SandboxProvider.ts";
 import type { SnapshotJournal } from "./SnapshotJournal.ts";
 import type { SnapshotKeyParts, SnapshotRegistry } from "./SnapshotRegistry.ts";
@@ -43,6 +43,22 @@ const ALLOWED_SECRET_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /** Single-quote a value for sh. Inputs are allowlisted first; this is the second wall. */
+/**
+ * T22: git settings for every git process the crate server spawns, through git's own environment
+ * config (GIT_CONFIG_COUNT/KEY/VALUE, git 2.31+). Same effect as the per-command `-c` flags used
+ * during session start: user and system helpers cleared, one helper pinned to github.com, no
+ * prompting. Nothing here is secret, so it is safe in the process record; the helper reads the
+ * token from the Box's secret environment.
+ */
+export const SERVER_GIT_ENV: Readonly<Record<string, string>> = {
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_KEY_0: "credential.helper",
+  GIT_CONFIG_VALUE_0: "",
+  GIT_CONFIG_KEY_1: "credential.https://github.com.helper",
+  GIT_CONFIG_VALUE_1: `!${HELPER_PATH}`,
+};
+
 const sh = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
 export interface SessionStartInput {
@@ -143,15 +159,9 @@ async function keyFilesMatch(box: CrateBox, keyParts: SnapshotKeyParts): Promise
 
 /** Lockfiles tracked on the checked-out branch that the snapshot key does not know about. */
 async function unknownLockfiles(box: CrateBox, keyParts: SnapshotKeyParts): Promise<boolean> {
-  const stdout = await mustRun(
-    box,
-    `git -C ${sh(keyParts.workdir)} ls-files`,
-    "lockfile listing",
-  );
+  const stdout = await mustRun(box, `git -C ${sh(keyParts.workdir)} ls-files`, "lockfile listing");
   const known = new Set(Object.keys(keyParts.lockfileHashes));
-  return stdout
-    .split("\n")
-    .some((path) => LOCKFILE_NAME.test(path) && !known.has(path));
+  return stdout.split("\n").some((path) => LOCKFILE_NAME.test(path) && !known.has(path));
 }
 
 /** Setup script commands from the t3.json just checked out (runOnWorktreeCreate). */
@@ -164,11 +174,15 @@ async function checkedOutSetupScripts(box: CrateBox, workdir: string): Promise<s
   }
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null || !Array.isArray((parsed as { scripts?: unknown }).scripts)) {
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      !Array.isArray((parsed as { scripts?: unknown }).scripts)
+    ) {
       return [];
     }
-    return (parsed as { scripts: unknown[] })
-      .scripts.filter(
+    return (parsed as { scripts: unknown[] }).scripts
+      .filter(
         (script): script is { command: string; runOnWorktreeCreate: true } =>
           typeof script === "object" &&
           script !== null &&
@@ -294,7 +308,8 @@ export async function startSession(input: SessionStartInput): Promise<SessionSta
 
   // The token reaches git only through this helper, pinned to github.com; the helper file
   // stays for the crate server's own fetch/push during the session.
-  const hasToken = typeof input.secrets.GITHUB_TOKEN === "string" && input.secrets.GITHUB_TOKEN !== "";
+  const hasToken =
+    typeof input.secrets.GITHUB_TOKEN === "string" && input.secrets.GITHUB_TOKEN !== "";
   const gitBase = hasToken
     ? "GIT_TERMINAL_PROMPT=0 git -c credential.helper= " +
       `-c ${sh(`credential.https://github.com.helper=!${HELPER_PATH}`)} `
@@ -302,7 +317,7 @@ export async function startSession(input: SessionStartInput): Promise<SessionSta
 
   try {
     if (hasToken) {
-      await box.writeFile(HELPER_PATH, CREDENTIAL_HELPER_SCRIPT);
+      await box.writeFile(HELPER_PATH, SESSION_CREDENTIAL_HELPER_SCRIPT);
       await mustRun(box, `chmod 700 ${HELPER_PATH}`, "credential helper setup");
     }
 
@@ -362,6 +377,7 @@ export async function startSession(input: SessionStartInput): Promise<SessionSta
     const server = await startServerInBox(box, {
       serverCommand: input.serverCommand,
       cwd: workdir,
+      ...(hasToken ? { env: { ...SERVER_GIT_ENV } } : {}),
       ...(input.readyTimeoutMs ? { readyTimeoutMs: input.readyTimeoutMs } : {}),
     });
     const environment: BoxEnvironment = {

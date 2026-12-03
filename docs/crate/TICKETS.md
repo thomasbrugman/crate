@@ -3,82 +3,103 @@
 Each ticket ends with something runnable. "Blocked by" lists prerequisites.
 
 ## T1. Rename and run
+
 Rename CLI and package to crate, keep behaviour. `crate` starts the web UI locally. No branding yet.
 Blocked by: none. Done when: `crate` boots and a local session still works.
 
 ## T2. Provider seam
+
 Add a `SandboxProvider` module backed by @opencoredev/sandbox-sdk, with an in-memory provider for tests.
 Blocked by: T1. Done when: tests create a sandbox, run a command, read a file through the seam.
 
 ## T3. Session in a Box
+
 Run one agent session (Claude Code, API key) inside an Upstash Box instead of on the Host. The Box runs its own crate server; the UI connects to it as a remote environment through a host gateway (design: docs/crate/design/T3-session-in-box.md).
 Blocked by: T2. Done when: a thread in the UI runs a prompt in a Box and shows the result.
 
 ## T4. Credential store
+
 Host-side API key and per-repo GitHub token storage and per-session injection. No cloud storage. Keys never written to snapshots or logs.
 Blocked by: T3. Done when: a session uses an injected key and a snapshot scan finds no key.
 Status: storage and session injection module done (design/T4-credentials.md). Open: settings UI/RPC to add and remove keys, and the snapshot-scan half (T5).
 
 ## T5. Environment snapshot
+
 "Set up repo" clones, installs, runs the `t3.json` setup script, snapshots. Sessions start from the snapshot.
 Blocked by: T3. Done when: second session on the same repo starts without clone or install, and timing is shown.
 Status: PRs 1-2 merged (seam, EnvironmentSetup); PR 3 (SessionStart) in review (design/T5-snapshot.md). Open: real-Box scan test, wiring into session creation.
 
 ## T6. Snapshot refresh and Box lifetime
+
 Snapshot key (repo, branch, lockfile hash). Rebuild on key change or manual refresh. Delete stale snapshots per provider expiry. Idle auto-stop (30 min default, configurable), running-Box list with stop button.
 Blocked by: T5.
 
 ## T7. Codex harness in Box
+
 Same as T3 for Codex with an API key.
 Blocked by: T4.
 
 ## T8. Upstream sync script
+
 Script that finds the newest stable t3code tag, merges to a sync branch, opens a PR.
 Blocked by: T1. Done when: a dry run reports the next merge and opens a PR.
 
 ## T9. Self-hosting docs
+
 Docs for `crate` and `crate serve` on a laptop or a server, env vars, provider keys.
 Blocked by: T5.
 
 ## T10. Branding
+
 Apply the crate name, mascot, and logo from supplied assets.
 Blocked by: owner supplies assets.
 
 ## T11. Disable update and install pointing at upstream T3
+
 `crate update` and the installer (apps/server/src/cli/install.ts, t3.codes) must not replace crate with stock T3. Disable or redirect to crate's own releases.
 Blocked by: T1 (merged). Must land before any release.
 
 ## T12. Remaining T3 user-facing strings
+
 Leftover "t3"/"T3" text in CLI output (pair.ts around line 587, connect.ts, connect.test.ts). Keep feedback subject names (API contract) unchanged.
 Blocked by: T1 (merged).
 
 ## T13. Redact secrets from Box process logs (done)
+
 Done in the secrets PR: BoxEnvironment passes secrets through the SDK `secrets` option, which redacts their values from run output and process logs. Test: memory provider output shows [REDACTED].
 
 ## T14. Verify how env reaches the Box (done, evidence in design doc)
+
 Measured on a real Upstash Box with a dummy secret, see docs/crate/design/T3-secrets-in-box.md. Decision: secrets go through the SDK `secrets` option only, never `start({ env })`.
 
 ## T15. Test gaps in BoxEnvironment (done)
+
 Added: stop() rejecting, preview() failing after the server started, destroy() rejecting in the failure path. Still open: a real-provider smoke test behind an env flag (skipped in CI).
 
 ## T16. Host gateway for Box environments (T3 step 3)
+
 See docs/crate/design/T3-gateway.md. Blocked by: T3 step 1 (merged).
 Status: gateway module and tests done (apps/server/src/sandbox/BoxGateway.ts). Still open: mount it in the host server's HTTP and upgrade handlers with the real session check, and a registry of started boxes (comes with T4 and the environment registration).
 
 ## T17. Guard against secrets in start({ env })
+
 Make CrateBox.start() reject or warn when env contains values that were passed as secrets, so a secret cannot leak into spec.json, restart.json or out.log by mistake.
 Blocked by: none.
 
 ## T18. Check short-secret redaction in the SDK
+
 Measure how the SDK redacts very short secrets (a few characters) on a real Box. Short values may be missed or may mangle unrelated output. Document the minimum safe length.
 Blocked by: none.
 
 ## T19. Note: redaction is exact-string only
+
 The SDK redacts the exact secret value only. Encoded, split or transformed values (base64, URL-encoded, line-wrapped) are not redacted. Add this to design/T3-secrets-in-box.md and the self-hosting docs (T9).
 Blocked by: none.
 
 ## T20. Gateway hardening before T4 mounts it
+
 From the T16 review. Must land with or before the host mount:
+
 - CSRF: apply the Origin/Sec-Fetch-Site check to unsafe methods (POST, PUT, PATCH, DELETE) on /box/, not only to WebSocket upgrades.
 - Origin must equal Host breaks behind a reverse proxy that rewrites Host. Make the allowed origin configurable (explicit host origin from config).
 - Enforce that GatewayBox.headers cannot use `authorization` or cookie names (reject at registration).
@@ -87,13 +108,17 @@ Status: first three items done in BoxGateway.ts (unsafe-method CSRF check, `allo
 Blocked by: T16 (merged).
 
 ## T22. Server git auth wiring in the session Box
+
 Session start writes the github.com-pinned credential helper in the session Box for its own fetch/checkout, but the crate server's later fetch/push child processes do not inherit the `-c credential.helper=` flags (they are per-invocation, not persistent). Wire the server's git invocations to the same helper and flags.
+Status: done. Also fixed: the session helper used to read a token file that is never written in a session Box; it now reads $GITHUB_TOKEN. Real-Box check of the secret env still open.
 Blocked by: T5.
 
 ## T21. Flaky upstream tests (low priority)
+
 Two upstream tests failed once each under CI runner load and passed on re-run: ThreadLaunchService.test "cancels task folder setup with side chat without a run" and AcpAdapterV2.test "fails the turn on an ACP v2 idle error with details, settles its open tool, and accepts the next prompt". Add a retry (vitest `retry: 2`) for those files or quarantine them. Do not change behavior.
 Blocked by: none.
 
 ## T23. Remaining T3 strings outside pair/connect CLI
-Follow-up to T12 (which covered pair.ts, connect.ts and their tests). Still printing t3/T3 to users: apps/server/src/cli/up.ts (~22 hits), service.ts (~33), doctor.ts, environment.ts:221, server.ts:81, startupAccess.ts:307, peerLink.ts, the apps/web and apps/mobile UIs, and docs/user/*. Same rules as T12: crate for self-references, keep "T3 Connect"/T3 account wording for the hosted upstream relay, keep feedback subject names (FeedbackReport.ts is the API contract), T3CODE_* env vars, .t3 paths, t3.json, and the npm channel string in invocation.ts.
+
+Follow-up to T12 (which covered pair.ts, connect.ts and their tests). Still printing t3/T3 to users: apps/server/src/cli/up.ts (~22 hits), service.ts (~33), doctor.ts, environment.ts:221, server.ts:81, startupAccess.ts:307, peerLink.ts, the apps/web and apps/mobile UIs, and docs/user/_. Same rules as T12: crate for self-references, keep "T3 Connect"/T3 account wording for the hosted upstream relay, keep feedback subject names (FeedbackReport.ts is the API contract), T3CODE\__ env vars, .t3 paths, t3.json, and the npm channel string in invocation.ts.
 Blocked by: T12.

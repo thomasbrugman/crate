@@ -18,7 +18,11 @@ import { createHash } from "node:crypto";
 
 import type { CrateBox, CrateRunResult, CrateSandboxProvider } from "./SandboxProvider.ts";
 import type { SnapshotJournal } from "./SnapshotJournal.ts";
-import { computeSnapshotKey, type SnapshotKeyParts, type SnapshotRegistry } from "./SnapshotRegistry.ts";
+import {
+  computeSnapshotKey,
+  type SnapshotKeyParts,
+  type SnapshotRegistry,
+} from "./SnapshotRegistry.ts";
 
 export const DEFAULT_WORKDIR = "/workspace/repo";
 
@@ -40,6 +44,16 @@ export const TOKEN_PATH = "/tmp/crate-git-token";
 export const CREDENTIAL_HELPER_SCRIPT = `#!/bin/sh
 if [ "$1" = "get" ]; then
   printf 'username=x-access-token\\npassword=%s\\n' "$(cat /tmp/crate-git-token 2>/dev/null)"
+fi
+`;
+
+/**
+ * The session Box version: a session Box holds the token as the SDK secret GITHUB_TOKEN (never a
+ * file), so the helper reads that variable. It prints nothing without one, so git fails closed.
+ */
+export const SESSION_CREDENTIAL_HELPER_SCRIPT = `#!/bin/sh
+if [ "$1" = "get" ] && [ -n "$GITHUB_TOKEN" ]; then
+  printf 'username=x-access-token\\npassword=%s\\n' "$GITHUB_TOKEN"
 fi
 `;
 
@@ -361,9 +375,7 @@ async function setupEnvironmentInner(
         await input.journal?.remove(cloneSnapshotId).catch(() => undefined);
       } catch {
         // A failed delete must not forget the id: mark it due NOW so the next sweep retries.
-        await input.journal
-          ?.markDeletePending(cloneSnapshotId, Date.now())
-          .catch(() => undefined);
+        await input.journal?.markDeletePending(cloneSnapshotId, Date.now()).catch(() => undefined);
       }
       cloneSnapshotId = undefined;
     }
@@ -382,7 +394,10 @@ async function setupEnvironmentInner(
       if (input.gitToken) {
         // Pre-create under umask 077 so the file is never world-readable, not even between
         // the agent's write and the chmod (the agent may replace the file on write).
-        await must(cloneBox.run(`umask 077; : > ${TOKEN_PATH}; chmod 600 ${TOKEN_PATH}`), "token file setup");
+        await must(
+          cloneBox.run(`umask 077; : > ${TOKEN_PATH}; chmod 600 ${TOKEN_PATH}`),
+          "token file setup",
+        );
         await cloneBox.writeFile(TOKEN_PATH, input.gitToken);
         await must(cloneBox.run(`chmod 600 ${TOKEN_PATH}`), "token file setup");
         await cloneBox.writeFile(HELPER_PATH, CREDENTIAL_HELPER_SCRIPT);
@@ -443,13 +458,11 @@ async function setupEnvironmentInner(
         try {
           await input.provider.deleteSnapshot(snapshotId);
         } catch {
-          await input.journal
-            ?.ensureDeletePending(snapshotId, Date.now(), Date.now())
-            .catch(() => {
-              console.warn(
-                `crate: snapshot ${snapshotId} could not be journaled or deleted; delete it by id manually`,
-              );
-            });
+          await input.journal?.ensureDeletePending(snapshotId, Date.now(), Date.now()).catch(() => {
+            console.warn(
+              `crate: snapshot ${snapshotId} could not be journaled or deleted; delete it by id manually`,
+            );
+          });
         }
         throw cause;
       }
@@ -489,9 +502,7 @@ async function setupEnvironmentInner(
         await input.provider.deleteSnapshot(snapshotId);
         await input.journal?.remove(snapshotId).catch(() => undefined);
       } catch {
-        await input.journal
-          ?.markDeletePending(snapshotId, Date.now())
-          .catch(() => undefined);
+        await input.journal?.markDeletePending(snapshotId, Date.now()).catch(() => undefined);
       }
       throw cause;
     }
