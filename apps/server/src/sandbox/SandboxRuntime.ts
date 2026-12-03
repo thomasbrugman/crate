@@ -1,0 +1,117 @@
+// @effect-diagnostics nodeBuiltinImport:off
+/**
+ * Composition root for the sandbox module (T6 4b). One place builds the provider, the snapshot
+ * registry and journal, and the Box lifecycle under the server's state directory, and exposes
+ * what the server needs: a start-time cleanup, a running-Box list and a stop action.
+ *
+ * Off unless UPSTASH_BOX_API_KEY is set: with no key, `createSandboxRuntime` returns undefined
+ * and nothing here touches the network. With a key, the start-time cleanup only acts on ids
+ * crate itself recorded (the journal and the Box registry); it never lists or bulk-deletes
+ * anything on the account.
+ */
+import { join } from "node:path";
+
+import { BoxLifecycle, type BoxLifecycleOptions, type BoxRecord } from "./BoxLifecycle.ts";
+import { sweepSnapshots } from "./EnvironmentSetup.ts";
+import { makeUpstashProvider, type CrateSandboxProvider } from "./SandboxProvider.ts";
+import { SnapshotJournal } from "./SnapshotJournal.ts";
+import { SnapshotRegistry } from "./SnapshotRegistry.ts";
+
+export const SANDBOX_DIR_NAME = "sandbox";
+
+export interface SandboxRuntime {
+  readonly provider: CrateSandboxProvider;
+  readonly registry: SnapshotRegistry;
+  readonly journal: SnapshotJournal;
+  readonly lifecycle: BoxLifecycle;
+  /** Server start: delete journaled snapshots that are due, then reconnect recorded Boxes by id. */
+  readonly startup: () => Promise<SandboxStartupReport>;
+  /** Names and times only, never secrets. */
+  readonly listBoxes: () => Promise<ReadonlyArray<BoxSummary>>;
+  /** Destroys the session's Box (the UI stop button). False when no such Box is recorded. */
+  readonly stopBox: (sessionId: string) => Promise<boolean>;
+}
+
+export interface BoxSummary {
+  readonly sessionId: string;
+  readonly repo: string;
+  readonly branch: string;
+  readonly state: BoxRecord["state"];
+  readonly createdAt: number;
+  readonly lastActivity: number;
+}
+
+export interface SandboxStartupReport {
+  readonly sweep: "ok" | { readonly error: string };
+  readonly boxes:
+    | { readonly kept: number; readonly dropped: number; readonly errors: number }
+    | { readonly error: string };
+}
+
+export interface SandboxRuntimeOptions {
+  /** The server's state directory (ServerConfig.stateDir). Files go under `<stateDir>/sandbox`. */
+  readonly stateDir: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  /** Tests pass a memory provider. Default: Upstash Box. */
+  readonly provider?: CrateSandboxProvider;
+  /** Is a turn or terminal running in the session Box? Idle destroy stays off without one. */
+  readonly isBusy?: BoxLifecycleOptions["isBusy"];
+}
+
+export function isSandboxConfigured(env: SandboxRuntimeOptions["env"]): boolean {
+  return (env.UPSTASH_BOX_API_KEY ?? "").trim() !== "";
+}
+
+const positiveNumber = (value: string | undefined): number | undefined => {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+};
+
+export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRuntime | undefined {
+  if (!options.provider && !isSandboxConfigured(options.env)) return undefined;
+  const provider = options.provider ?? makeUpstashProvider();
+  const dir = join(options.stateDir, SANDBOX_DIR_NAME);
+  const registry = new SnapshotRegistry(join(dir, "snapshots.json"));
+  const journal = new SnapshotJournal(join(dir, "snapshots.journal.json"));
+
+  // Idle destroy is opt-in (CRATE_IDLE_STOP_MINUTES) and needs a busy probe, which the session
+  // integration supplies. Without one it stays off rather than destroy a Box blind.
+  const idleMinutes = positiveNumber(options.env.CRATE_IDLE_STOP_MINUTES);
+  const maxHours = positiveNumber(options.env.CRATE_IDLE_STOP_MAX_HOURS);
+  const lifecycle = new BoxLifecycle({
+    provider,
+    path: join(dir, "boxes.json"),
+    ...(idleMinutes !== undefined && options.isBusy ? { idleStopMs: idleMinutes * 60_000 } : {}),
+    ...(maxHours !== undefined ? { maxAgeMs: maxHours * 3_600_000 } : {}),
+    ...(options.isBusy ? { isBusy: options.isBusy } : {}),
+  });
+
+  const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
+  return {
+    provider,
+    registry,
+    journal,
+    lifecycle,
+    startup: async () => {
+      const sweep = await sweepSnapshots(provider, journal, { registry }).then(
+        () => "ok" as const,
+        (cause) => ({ error: message(cause) }),
+      );
+      const boxes = await lifecycle.reconcile().then(
+        (r) => ({ kept: r.kept.length, dropped: r.dropped.length, errors: r.errors.length }),
+        (cause) => ({ error: message(cause) }),
+      );
+      return { sweep, boxes };
+    },
+    listBoxes: async () =>
+      (await lifecycle.list()).map((r) => ({
+        sessionId: r.sessionId,
+        repo: r.repo,
+        branch: r.branch,
+        state: r.state,
+        createdAt: r.createdAt,
+        lastActivity: r.lastActivity,
+      })),
+    stopBox: (sessionId) => lifecycle.stop(sessionId),
+  };
+}

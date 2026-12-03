@@ -186,8 +186,8 @@ Box; paused Boxes show as paused.
    behind is journaled, restore-checked for the secret (md5, since the SDK redacts values
    in output) and deleted by its recorded id; the test ends only when the account holds
    nothing it created. Plus `pause`/`resume` in the seam (idempotent, wake-on-command, real
-   + memory providers) and the seam-level rule that a Box created with secrets can NEVER be
-   snapshotted (a snapshot persists the creation env into every restore).
+   - memory providers) and the seam-level rule that a Box created with secrets can NEVER be
+     snapshotted (a snapshot persists the creation env into every restore).
 3. Refresh + GC: journal, per-branch pointer, stale-report consumer, manual refresh with
    force flag, grace period, retention cap, delete-after-swap sweeper.
 4. BoxLifecycle service (persisted registry, start-time reconcile, resume-restart, optional
@@ -202,6 +202,14 @@ integration that does not exist yet): the composition root that creates session 
 server-start `sweepSnapshots` + `reconcile` calls, the running-Boxes endpoint and the settings
 stop button. The sandbox module has no caller in the server today, so wiring it first would
 mean inventing the session-start integration inside a lifecycle PR.
+
+**4b status (scoped).** Done: `sandbox/SandboxRuntime.ts`, the composition root (provider, snapshot
+registry and journal, `BoxLifecycle`, all under `<stateDir>/sandbox`), with `startup()`,
+`listBoxes()` and `stopBox()`. The server calls `startup()` once after recovery, in the
+background, only when `UPSTASH_BOX_API_KEY` is set (it deletes journaled snapshots that are due
+and reconnects recorded Boxes by id; it never lists or bulk-deletes). Idle destroy stays off
+until the session integration (T7) supplies a busy probe. Not done: the running-Boxes endpoint
+and the settings stop button (they need the UI/RPC work and a session that creates Boxes, T7).
 
 No account-wide snapshot listing or sweep exists in crate. Idle Boxes are destroyed, so a
 platform auto-pause is rare, and an unrecorded snapshot is not crate's to delete (a user

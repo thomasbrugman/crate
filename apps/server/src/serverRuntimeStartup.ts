@@ -14,6 +14,7 @@ import {
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
 import * as Console from "effect/Console";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -30,6 +31,7 @@ import * as Schema from "effect/Schema";
 
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
+import { createSandboxRuntime } from "./sandbox/SandboxRuntime.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import { flushCompileCache } from "./compileCache.ts";
 import * as Keybindings from "./keybindings.ts";
@@ -450,6 +452,28 @@ const runOrderedV2StartupPhases = Effect.fn("serverRuntimeStartup.runOrderedV2St
   },
 );
 
+/**
+ * Cloud sandbox cleanup at server start (T6 4b). Does nothing without UPSTASH_BOX_API_KEY. With
+ * one, it deletes journaled snapshots that are due and reconnects recorded Boxes by id. Both act
+ * only on ids crate recorded. A failure is logged and never blocks the server.
+ */
+const sandboxCleanupAtStart = Effect.fn("serverRuntimeStartup.sandboxCleanup")(function* (
+  stateDir: string,
+) {
+  const env = yield* Config.all({
+    UPSTASH_BOX_API_KEY: Config.String("UPSTASH_BOX_API_KEY").pipe(Config.withDefault("")),
+    CRATE_IDLE_STOP_MINUTES: Config.String("CRATE_IDLE_STOP_MINUTES").pipe(Config.withDefault("")),
+    CRATE_IDLE_STOP_MAX_HOURS: Config.String("CRATE_IDLE_STOP_MAX_HOURS").pipe(
+      Config.withDefault(""),
+    ),
+  });
+  const runtime = createSandboxRuntime({ stateDir, env });
+  if (!runtime) return;
+  // startup() reports its own failures in the result and never rejects.
+  const report = yield* Effect.promise(() => runtime.startup());
+  yield* Effect.logInfo("Sandbox cleanup at start", report);
+});
+
 const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: StartupOptions) {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const keybindings = yield* Keybindings.Keybindings;
@@ -576,6 +600,9 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       ).pipe(Effect.map((targets): AutoBootstrapWelcomeTargets => targets)),
     });
     yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
+    yield* Effect.forkScoped(
+      sandboxCleanupAtStart(serverConfig.stateDir).pipe(Effect.ignoreCause({ log: true })),
+    );
     // Runs after activation: the status check fetches every enabled project's
     // remote, and awaiting it here held command readiness for that long.
     const projectStore = yield* ProjectStore.ProjectStoreV2;
