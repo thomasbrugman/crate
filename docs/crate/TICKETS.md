@@ -61,6 +61,7 @@ Added: stop() rejecting, preview() failing after the server started, destroy() r
 
 ## T16. Host gateway for Box environments (T3 step 3)
 See docs/crate/design/T3-gateway.md. Blocked by: T3 step 1 (merged).
+Status: gateway module and tests done (apps/server/src/sandbox/BoxGateway.ts). Still open: mount it in the host server's HTTP and upgrade handlers with the real session check, and a registry of started boxes (comes with T4 and the environment registration).
 
 ## T17. Guard against secrets in start({ env })
 Make CrateBox.start() reject or warn when env contains values that were passed as secrets, so a secret cannot leak into spec.json, restart.json or out.log by mistake.
