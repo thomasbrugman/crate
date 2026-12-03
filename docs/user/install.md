@@ -22,15 +22,15 @@ irm https://t3.codes/install.ps1 | iex
 
 Set `T3CODE_CHANNEL=nightly` for nightly builds or `T3CODE_VERSION=<ver>` to pin a version. To try once without installing, run `npx t3@latest` (requires Node.js; always runs the latest stable release).
 
-| Task                          | Command                                                                 |
-| ----------------------------- | ----------------------------------------------------------------------- |
-| Start server and open web app | `t3` (or `t3 ./my-project`)                                             |
+| Task                          | Command                                                                    |
+| ----------------------------- | -------------------------------------------------------------------------- |
+| Start server and open web app | `t3` (or `t3 ./my-project`)                                                |
 | Start server without browser  | `crate serve`                                                              |
 | Set up remote access          | `crate up` ([Remote access](./remote-access.md))                           |
 | Run in the background         | `crate service install` ([Background service](./background-service.md))    |
 | Update                        | `crate update`                                                             |
 | Reclaim database space        | `crate doctor` ([Details](./background-service.md#reclaim-database-space)) |
-| Uninstall                     | `t3 uninstall`                                                          |
+| Uninstall                     | `t3 uninstall`                                                             |
 
 If `t3` reports a server is already running, connect with `crate pair` or pass a separate `--base-dir`. Run `t3 --help` for all commands.
 

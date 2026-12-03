@@ -24,7 +24,7 @@ T3 Connect could not reach the host's tunnel (host is asleep/offline, crate isn'
 - **Tailscale exit node**: Run `tailscale set --exit-node=` on the host or allow outbound 7844 on the exit node.
 - **Work VPN / firewall**: Allow outbound TCP/UDP 7844, or bypass T3 Connect by adding a direct Tailscale route ([Reach one machine several ways](./remote-access.md#reach-one-machine-several-ways)).
 
-## The tunnel works, but crate does not answer
+## The tunnel works, but T3 Code does not answer
 
 The tunnel is up, but crate didn't respond on `127.0.0.1` (crashed, starting up, port changed, or `T3CODE_HOST` bound only a non-loopback IP).
 
@@ -59,7 +59,7 @@ The issue is on the client device's network:
 
 T3 Connect uses short-lived signed proofs. Enable automatic date and time on both the host and client device, then retry.
 
-## The host runs an older crate
+## The host runs an older T3 Code
 
 Update crate on the host machine ([Updating crate](./updating.md)).
 
@@ -69,7 +69,7 @@ Update crate on the host machine ([Updating crate](./updating.md)).
 | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
 | `environment_link_limit_exceeded` / tunnel limit | Deregister an unused host or link a paid T3 Chat account, then restart the host.                                              |
 | `auth_invalid` / `invalid_bearer`                | Run `t3 connect login` (or `t3 connect logout && t3 connect`), then restart the server.                                       |
-| Expired or invalid link proof                    | Sync system clock, update crate, and restart.                                                                               |
+| Expired or invalid link proof                    | Sync system clock, update crate, and restart.                                                                                 |
 | HTTP 403 (unrecognized)                          | If device approval is on, update the client and approve it; otherwise check proxies/firewalls and save any Cloudflare Ray ID. |
 | HTTP 408, 429, or 5xx                            | Temporary—wait a few minutes for automatic retry.                                                                             |
 

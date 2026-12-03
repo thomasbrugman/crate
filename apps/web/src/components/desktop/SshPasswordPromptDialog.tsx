@@ -177,8 +177,8 @@ function ActiveSshPasswordPrompt({
               <code>
                 <Var>{target}</Var>
               </code>
-              . crate passes your response to the local SSH process and keeps it in memory to
-              reuse for this host. crate does not write it to disk.
+              . crate passes your response to the local SSH process and keeps it in memory to reuse
+              for this host. crate does not write it to disk.
             </T>
           </DialogDescription>
         </DialogHeader>

@@ -8,13 +8,13 @@ Install the `t3` CLI first ([Command line](./install.md#command-line)), then run
 
 | Task                                    | Command                                                   |
 | --------------------------------------- | --------------------------------------------------------- |
-| Set up access from other devices        | `crate up`                                                   |
-| Check how other devices reach it        | `crate status`                                               |
-| Install and start (or repair)           | `crate service install`                                      |
-| Check status and log path               | `crate service status`                                       |
-| Update to a newer release               | `crate update`                                               |
-| Restart                                 | `crate service restart`                                      |
-| Stop and remove from startup            | `crate service uninstall`                                    |
+| Set up access from other devices        | `crate up`                                                |
+| Check how other devices reach it        | `crate status`                                            |
+| Install and start (or repair)           | `crate service install`                                   |
+| Check status and log path               | `crate service status`                                    |
+| Update to a newer release               | `crate update`                                            |
+| Restart                                 | `crate service restart`                                   |
+| Stop and remove from startup            | `crate service uninstall`                                 |
 | Remove service, launcher, and downloads | `t3 uninstall` (keeps `~/.t3/userdata` and `service.env`) |
 
 - Pairing codes are never written to logs; run `crate pair` or `crate up` on the host to connect a device.
@@ -58,13 +58,13 @@ It previews system changes, asks for confirmation and `sudo`, and optionally pro
 
 Run `crate service status` on the host to see the log path and health checks:
 
-| Status                                 | Fix                                                                                                                                             |
-| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Status                                 | Fix                                                                                                                                           |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | `linger-disabled`                      | Run `sudo loginctl enable-linger "$(id -un)"` (or `ssh -t your-server '...'`), then retry setup as your normal user. Never run crate as root. |
-| `linger-unavailable`                   | Check `loginctl show-user "$(id -un)" --property=Linger` and verify `systemd-logind`.                                                           |
-| `user-manager-unavailable`             | Run `systemctl --user status` in a login session to verify systemd user support.                                                                |
-| `service-disabled` / `service-stopped` | Check the log and `systemctl --user status t3code.service`, then run `crate service install`.                                                      |
-| `restart-pending`                      | Run `crate service restart` to switch to the newly installed version.                                                                              |
+| `linger-unavailable`                   | Check `loginctl show-user "$(id -un)" --property=Linger` and verify `systemd-logind`.                                                         |
+| `user-manager-unavailable`             | Run `systemctl --user status` in a login session to verify systemd user support.                                                              |
+| `service-disabled` / `service-stopped` | Check the log and `systemctl --user status t3code.service`, then run `crate service install`.                                                 |
+| `restart-pending`                      | Run `crate service restart` to switch to the newly installed version.                                                                         |
 
 For T3 Connect issues, see [T3 Connect troubleshooting](./t3-connect-troubleshooting.md).
 
