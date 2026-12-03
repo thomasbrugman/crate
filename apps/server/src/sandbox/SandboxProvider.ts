@@ -64,7 +64,11 @@ export interface CrateSandboxProvider {
   readonly name: string;
   create(options?: CrateCreateOptions): Promise<CrateBox>;
   /**
-   * Create a new box from a snapshot id returned by `CrateBox.snapshot`. Session secrets for the
+   * Create a new box from a snapshot id returned by `CrateBox.snapshot`. NOTE: a snapshot
+   * carries its source box's creation-time environment, and a box restored from it inherits
+   * those values (verified on a real Upstash Box, December 2026). Never snapshot a box that
+   * was created with secrets; session boxes are restored from the clean setup snapshot, so
+   * their own secrets are safe. Session secrets for the
    * new box go in `options`, exactly as with `create`.
    */
   fromSnapshot(id: string, options?: CrateCreateOptions): Promise<CrateBox>;
@@ -222,8 +226,14 @@ export function makeUpstashProvider(): CrateSandboxProvider {
       }
     },
     deleteSnapshot: async (id) => {
-      const { upstash } = await import("@opencoredev/sandbox-sdk/upstash");
-      await upstash().deleteSnapshot?.(id);
+      // The sandbox-sdk's upstash provider has no snapshot-delete capability (its
+      // deleteSnapshot is undefined, so a `?.` call would silently no-op). Upstash keeps
+      // snapshots until they are explicitly deleted, so call @upstash/box directly.
+      const { Box } = await import("@upstash/box");
+      await Box.deleteSnapshots({
+        ...(process.env.UPSTASH_BOX_API_KEY ? { apiKey: process.env.UPSTASH_BOX_API_KEY } : {}),
+        snapshotIds: [id],
+      });
     },
   };
 }

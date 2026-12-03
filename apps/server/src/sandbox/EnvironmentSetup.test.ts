@@ -130,11 +130,13 @@ describe("setupEnvironment", () => {
     expect(result.snapshotId).toBe("build-snap-id");
     expect(await registry.get(result.key)).toMatchObject({ snapshotId: "build-snap-id" });
 
-    // The token is the clone box's only secret and appears nowhere else: not in a command,
-    // not in a written file, not in the build box at all.
-    expect(log[0]).toBe(`create:${JSON.stringify({ secrets: { GITHUB_TOKEN: TOKEN } })}`);
+    // The clone box is created without SDK secrets: Box snapshots persist creation-time env
+    // into every restore. The token reaches the box only as the /tmp token file and in the
+    // scan patterns file: never in a command, never in the build box.
+    expect(log[0]).toBe("create:null");
     const everything = log.join("\n") + files.map((file) => file.contents).join("\n");
-    expect(everything.split(TOKEN).length - 1).toBe(1);
+    expect(everything.split(TOKEN).length - 1).toBe(2);
+    expect(files.some((file) => file.path === "/tmp/crate-git-token" && file.contents === TOKEN)).toBe(true);
 
     // Clone auth: credential helpers cleared, helper pinned to github.com, prompt disabled,
     // URL built from the repo name, detached checkout of the full SHA.
@@ -268,11 +270,11 @@ describe("setupEnvironment", () => {
     await setupEnvironment(
       inputFor(provider, registry, { keyParts: { ...keyParts, workdir: "/opt/repo" } }),
     );
-    const scan = log.find((line) => line.includes("CRATE_SCAN_ROOTS="));
+    const scan = log.find(
+      (line) => line.includes("sh /tmp/crate-scan.sh") && line.includes("CRATE_SCAN_EXTRA_ROOTS="),
+    );
     expect(scan).toBeDefined();
-    expect(scan).toContain("CRATE_SCAN_ROOTS=");
     expect(scan).toContain("/opt/repo");
-    expect(scan).toContain("/etc");
   });
 
   it("rejects a workdir with .. and a short setupScriptHash", async () => {

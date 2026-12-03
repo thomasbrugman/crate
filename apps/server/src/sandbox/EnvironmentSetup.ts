@@ -3,11 +3,12 @@
  * Ticket T5: build a cached environment snapshot for a repo (design/T5-snapshot.md).
  *
  * The build uses two Boxes so install and the project's setup script never run near a secret:
- * a clone Box that holds only the repo's GitHub token as an SDK secret, a snapshot of the clean
- * checkout, then a build Box from that snapshot with no secrets at all. The crate server is
- * installed but never started in either Box. Before every snapshot the Box is cleaned and the
- * clone Box is scanned for the secret values it held; a hit refuses the snapshot. The clone
- * snapshot is deleted as soon as the build Box exists, also on failure.
+ * a clone Box that holds the repo's GitHub token only in a chmod-600 /dev/shm file (tmpfs,
+ * never in the box env: Box snapshots persist creation-time env into every restore), a
+ * snapshot of the clean checkout, then a build Box from that snapshot with no secrets at all.
+ * The crate server is installed but never started in either Box. Before every snapshot the Box
+ * is cleaned and the clone Box is scanned for the secret value it held; a hit refuses the
+ * snapshot. The clone snapshot is deleted as soon as the build Box exists, also on failure.
  *
  * Injection safety: the clone URL is built from the validated repo name, every shell
  * interpolation is single-quoted, git runs with credential helpers cleared and a credential
@@ -25,58 +26,98 @@ const SCAN_PATH = "/tmp/crate-scan.sh";
 
 /**
  * Git credential helper for the setup clone, wired only for https://github.com via -c on the
- * git command line. The token stays in the box's SDK secret environment; the script holds
- * nothing and is deleted right after the clone.
+ * git command line. The token lives in TOKEN_PATH, a chmod-600 file under /tmp, read by the
+ * helper during the clone and deleted right after; the pre-snapshot scan covers /tmp, so a
+ * leftover would refuse the snapshot. (/dev/shm is not usable: each `run` on a Box gets a
+ * fresh /dev/shm, so a file written through the agent is gone by the next command.) Box-level
+ * SDK secrets are NOT used here: a Box snapshot carries its creation-time environment and
+ * every restore inherits it (verified against a real Upstash Box), so a token set as box env
+ * would land in the checkout snapshot and in the final environment snapshot. The script holds
+ * nothing and both files are deleted right after the clone.
  */
+export const TOKEN_PATH = "/tmp/crate-git-token";
 export const CREDENTIAL_HELPER_SCRIPT = `#!/bin/sh
 if [ "$1" = "get" ]; then
-  printf 'username=x-access-token\\npassword=%s\\n' "\${GITHUB_TOKEN:-}"
+  printf 'username=x-access-token\\npassword=%s\\n' "$(cat /tmp/crate-git-token 2>/dev/null)"
 fi
 `;
 
 /**
- * Fail-closed secret scan. Searches the roots in $CRATE_SCAN_ROOTS (default: the whole
- * user-writable filesystem) for the values of the env vars named in "$@", each in plain,
- * base64, URL-encoded and base64("x-access-token:value") form. Exits 1 on any hit, on an
- * unset named variable, or on an empty pattern set. Prints matching paths, never values. The
- * patterns file lives in /dev/shm, outside the scanned roots.
+ * Fail-closed secret scan. $1 is a patterns file with one fixed-string pattern per line,
+ * built on the host by scanPatterns; grep excludes it by file name, so it may live in a
+ * scanned root (scanBoxForSecrets uses /tmp; /dev/shm is unusable because each `run` gets a
+ * fresh one). Searches $CRATE_SCAN_ROOTS (default: /tmp /home /workspace, plus /root /etc
+ * /var when running as root) plus $CRATE_SCAN_EXTRA_ROOTS. Exits 1 on any hit, on a missing
+ * or empty patterns file, or on an unreadable root. Prints matching paths, never values.
+ * Patterns never come from the box environment: Box snapshots persist creation-time env into
+ * every restore (verified against a real Upstash Box), so a box that gets snapshotted must
+ * never hold a secret in its env at all.
  */
 export const SCAN_SCRIPT = `#!/bin/sh
 set -u
-ROOTS=\${CRATE_SCAN_ROOTS:-/tmp /home /workspace /root /etc /var}
-PATTERNS=$(mktemp /dev/shm/crate-scan.XXXXXX) || exit 1
-chmod 600 "$PATTERNS"
-count=0
-for var in "$@"; do
-  val=$(printenv "$var" 2>/dev/null || true)
-  if [ -z "$val" ]; then
-    echo "scan variable $var is unset or empty; refusing to scan" >&2
-    rm -f "$PATTERNS"
-    exit 1
-  fi
-  printf '%s\\n' "$val" >> "$PATTERNS"
-  printf '%s' "$val" | base64 | tr -d '\\n' >> "$PATTERNS"
-  printf '\\n' >> "$PATTERNS"
-  printf '%s' "x-access-token:$val" | base64 | tr -d '\\n' >> "$PATTERNS"
-  printf '\\n' >> "$PATTERNS"
-  V="$val" node -p 'encodeURIComponent(process.env.V)' >> "$PATTERNS" || { rm -f "$PATTERNS"; exit 1; }
-  count=$((count + 4))
-done
-if [ "$count" -eq 0 ] || [ ! -s "$PATTERNS" ]; then
-  echo "no scan patterns generated; refusing to snapshot" >&2
-  rm -f "$PATTERNS"
+PATTERNS="\${1:-}"
+if [ -z "$PATTERNS" ] || [ ! -s "$PATTERNS" ]; then
+  echo "no scan patterns file; refusing to snapshot" >&2
   exit 1
 fi
-ERR=$(mktemp /dev/shm/crate-scan-err.XXXXXX) || { rm -f "$PATTERNS"; exit 1; }
-chmod 600 "$ERR"
-OUT=$(grep -ralsF -f "$PATTERNS" $ROOTS 2>"$ERR")
-status=$?
-rm -f "$PATTERNS"
-if [ "$status" -gt 1 ]; then
-  echo "scan failed to read the filesystem:" >&2
-  cat "$ERR" >&2
-  rm -f "$ERR"
+# /root /etc /var are only writable (and only fully readable) by root; a non-root Box user
+# can never write a secret there, and scanning them would only produce read errors.
+BASE_ROOTS="/tmp /home /workspace"
+if [ "$(id -u)" = "0" ]; then
+  BASE_ROOTS="$BASE_ROOTS /root /etc /var"
+fi
+if [ "\${CRATE_SCAN_ROOTS+x}" = "x" ]; then
+  ROOTS="$CRATE_SCAN_ROOTS"
+  for r in $ROOTS; do
+    if [ ! -e "$r" ]; then
+      echo "scan root $r does not exist" >&2
+      exit 1
+    fi
+  done
+else
+  ROOTS=""
+  for r in $BASE_ROOTS; do
+    [ -e "$r" ] && ROOTS="$ROOTS $r"
+  done
+fi
+ROOTS="$ROOTS \${CRATE_SCAN_EXTRA_ROOTS:-}"
+if [ -z "$ROOTS" ]; then
+  echo "no scan roots exist; refusing to snapshot" >&2
   exit 1
+fi
+ERR=$(mktemp /dev/shm/crate-scan-err.XXXXXX) || exit 1
+chmod 600 "$ERR"
+OUT=$(grep -ralF --exclude=crate-scan-patterns -f "$PATTERNS" $ROOTS 2>"$ERR")
+status=$?
+if [ "$status" -gt 1 ]; then
+  # Any error other than permission-denied is a real scan failure. Permission-denied is only
+  # acceptable on files owned by OTHER users (box-image caches such as node-compile-cache):
+  # a process running as the box user can only create box-user-owned files, so those files
+  # cannot hold secrets written by anything we ran. An unreadable file owned by the box user
+  # itself is suspicious and fails the scan.
+  if grep -qv 'Permission denied$' "$ERR"; then
+    echo "scan failed to read the filesystem:" >&2
+    cat "$ERR" >&2
+    rm -f "$ERR"
+    exit 1
+  fi
+  skipped=0
+  bad=""
+  while IFS= read -r line; do
+    f=\${line#grep: }
+    f=\${f%: Permission denied}
+    if [ -O "$f" ]; then
+      bad="$bad $f"
+    fi
+    skipped=$((skipped + 1))
+  done < "$ERR"
+  if [ -n "$bad" ]; then
+    echo "unreadable files owned by the box user:" >&2
+    for f in $bad; do echo "$f" >&2; done
+    rm -f "$ERR"
+    exit 1
+  fi
+  echo "scan skipped $skipped files owned by other users (unwritable by the box user)" >&2
 fi
 rm -f "$ERR"
 if [ -n "$OUT" ]; then
@@ -90,7 +131,7 @@ exit 0
 /** Clone Box: also drop package caches; the checkout snapshot should stay small and clean. */
 const CLONE_CLEANUP_COMMAND =
   "rm -rf /tmp/.sandbox-sdk/procs " +
-  `${HELPER_PATH} ${SCAN_PATH} ` +
+  `${HELPER_PATH} ${TOKEN_PATH} ${SCAN_PATH} ` +
   '"$HOME/.bash_history" "$HOME/.npmrc" "$HOME/.config" "$HOME/.npm" "$HOME/.pnpm-store" "$HOME/.cache" ' +
   "2>/dev/null; true";
 
@@ -180,33 +221,54 @@ async function cleanupBox(box: CrateBox, command: string): Promise<void> {
   await box.run(command).catch(() => undefined);
 }
 
+/** Where the scan's patterns file lives on the box: tmpfs, outside the scanned roots. */
+const SCAN_PATTERNS_PATH = "/tmp/crate-scan-patterns";
+
 /**
- * Refuse to snapshot when any of the named secret environment variables appears in the box
- * filesystem, in plain, base64, URL-encoded or base64("x-access-token:value") form. Fails
- * closed: an unset variable or an empty pattern set refuses the snapshot too.
+ * The fixed-string patterns the scan greps for: each secret value in plain, base64,
+ * base64("x-access-token:value") and URL-encoded form. Built on the host so the box env never
+ * has to hold the value. Fails closed on a bad name or an empty value.
  */
-export async function scanBoxForSecrets(
-  box: CrateBox,
-  envNames: readonly string[],
-  extraRoots: readonly string[] = [],
-): Promise<void> {
-  for (const name of envNames) {
+export function scanPatterns(values: Record<string, string>): string {
+  const lines = new Set<string>();
+  for (const [name, value] of Object.entries(values)) {
     if (!ENV_NAME.test(name)) {
       throw new Error("scan variable names must be plain uppercase env names");
     }
+    if (!value) {
+      throw new Error("scan values must be non-empty");
+    }
+    lines.add(value);
+    lines.add(Buffer.from(value, "utf8").toString("base64"));
+    lines.add(Buffer.from(`x-access-token:${value}`, "utf8").toString("base64"));
+    lines.add(encodeURIComponent(value));
   }
+  return [...lines].join("\n") + "\n";
+}
+
+/**
+ * Refuse to snapshot when any of the given secret values appears in the box filesystem, in
+ * plain, base64, URL-encoded or base64("x-access-token:value") form. Fails closed: an empty
+ * value or an unreadable root refuses the snapshot too.
+ */
+export async function scanBoxForSecrets(
+  box: CrateBox,
+  values: Record<string, string>,
+  extraRoots: readonly string[] = [],
+): Promise<void> {
   for (const root of extraRoots) {
     if (!WORKDIR_NAME.test(root) || root.includes("..")) {
       throw new Error("scan roots must be absolute paths of safe characters");
     }
   }
-  if (envNames.length === 0) return;
-  const roots = ["/tmp", "/home", "/workspace", "/root", "/etc", "/var", ...extraRoots];
+  if (Object.keys(values).length === 0) return;
+  const patterns = scanPatterns(values);
   await box.writeFile(SCAN_PATH, SCAN_SCRIPT);
-  const result = await box.run(
-    `CRATE_SCAN_ROOTS=${sh(roots.join(" "))} sh ${SCAN_PATH} ${envNames.join(" ")}`,
-  );
-  await box.run(`rm -f ${SCAN_PATH}`).catch(() => undefined);
+  await box.writeFile(SCAN_PATTERNS_PATH, patterns);
+  await box.run(`chmod 600 ${SCAN_PATTERNS_PATH}`).catch(() => undefined);
+  const extra = extraRoots.length > 0 ? `CRATE_SCAN_EXTRA_ROOTS=${sh(extraRoots.join(" "))} ` : "";
+  const result = await box.run(`${extra}sh ${SCAN_PATH} ${SCAN_PATTERNS_PATH}`);
+  await box.run(`rm -f ${SCAN_PATH} ${SCAN_PATTERNS_PATH}`).catch(() => undefined);
   if (!result.ok) {
     throw new Error(
       `snapshot refused: ${result.stderr || "secret material found in the box filesystem"}`,
@@ -275,14 +337,18 @@ async function setupEnvironmentInner(
   };
 
   try {
-    // Step 1: clone Box. The GitHub token is its only secret. Git authenticates through a
-    // credential helper pinned to https://github.com; the token never reaches a file, the
-    // remote URL, .git/config, or process argv. GIT_TERMINAL_PROMPT=0 fails rather than asks.
-    const cloneBox = await input.provider.create(
-      input.gitToken ? { secrets: { GITHUB_TOKEN: input.gitToken } } : undefined,
-    );
+    // Step 1: clone Box, created WITHOUT SDK secrets: a Box snapshot carries its
+    // creation-time environment into every restore, so box env must stay secret-free in any
+    // Box that gets snapshotted. Instead the GitHub token sits in a chmod-600 file under
+    // /tmp, read by a credential helper pinned to https://github.com. The token never reaches
+    // the remote URL, .git/config, or process argv. Both files are deleted right after the
+    // clone, and the pre-snapshot scan over /tmp catches any leftover. GIT_TERMINAL_PROMPT=0
+    // fails rather than asks.
+    const cloneBox = await input.provider.create(undefined);
     try {
       if (input.gitToken) {
+        await cloneBox.writeFile(TOKEN_PATH, input.gitToken);
+        await must(cloneBox.run(`chmod 600 ${TOKEN_PATH}`), "token file setup");
         await cloneBox.writeFile(HELPER_PATH, CREDENTIAL_HELPER_SCRIPT);
         await must(cloneBox.run(`chmod 700 ${HELPER_PATH}`), "credential helper setup");
         await must(
@@ -293,6 +359,7 @@ async function setupEnvironmentInner(
           ),
           "git clone",
         );
+        await must(cloneBox.run(`rm -f ${TOKEN_PATH} ${HELPER_PATH}`), "credential cleanup");
       } else {
         await must(
           cloneBox.run(
@@ -308,7 +375,7 @@ async function setupEnvironmentInner(
       await verifyKeyMatchesCheckout(cloneBox, input.keyParts);
       await cleanupBox(cloneBox, CLONE_CLEANUP_COMMAND);
       if (input.gitToken) {
-        await scanBoxForSecrets(cloneBox, ["GITHUB_TOKEN"], [workdir]);
+        await scanBoxForSecrets(cloneBox, { GITHUB_TOKEN: input.gitToken }, [workdir]);
       }
       cloneSnapshotId = await cloneBox.snapshot(`${prefix}-clone`);
     } finally {
