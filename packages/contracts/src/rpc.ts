@@ -49,6 +49,15 @@ import { IsoDateTime, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchema
 import { SecretSourceCheckResult } from "./settingsSecretValue.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
+  CloudCredentialError,
+  CloudCredentialSummary,
+  CloudRemoveProviderKeyInput,
+  CloudRemoveTokenInput,
+  CloudSaveTokenInput,
+  CloudSaveTokenResult,
+  CloudSetProviderKeyInput,
+} from "./cloudCredentials.ts";
+import {
   ProviderAuthCancelInput,
   ProviderAuthCompleteInput,
   ProviderAuthState,
@@ -618,6 +627,11 @@ export const WS_METHODS = {
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
   serverCheckSecretSource: "server.checkSecretSource",
+  cloudCredentialsSummary: "cloudCredentials.summary",
+  cloudCredentialsSetProviderKey: "cloudCredentials.setProviderKey",
+  cloudCredentialsRemoveProviderKey: "cloudCredentials.removeProviderKey",
+  cloudCredentialsSaveToken: "cloudCredentials.saveToken",
+  cloudCredentialsRemoveToken: "cloudCredentials.removeToken",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
   serverUninstallAcpRegistryManagedBinary: "server.uninstallAcpRegistryManagedBinary",
@@ -1060,6 +1074,36 @@ const WsServerCheckSecretSourceRpc = Rpc.make(WS_METHODS.serverCheckSecretSource
   payload: Schema.Struct({ source: SecretReference }),
   success: SecretSourceCheckResult,
   error: EnvironmentAuthorizationError,
+});
+
+const WsCloudCredentialsSummaryRpc = Rpc.make(WS_METHODS.cloudCredentialsSummary, {
+  payload: Schema.Struct({}),
+  success: CloudCredentialSummary,
+  error: Schema.Union([CloudCredentialError, EnvironmentAuthorizationError]),
+});
+
+const WsCloudCredentialsSetProviderKeyRpc = Rpc.make(WS_METHODS.cloudCredentialsSetProviderKey, {
+  payload: CloudSetProviderKeyInput,
+  error: Schema.Union([CloudCredentialError, EnvironmentAuthorizationError]),
+});
+
+const WsCloudCredentialsRemoveProviderKeyRpc = Rpc.make(
+  WS_METHODS.cloudCredentialsRemoveProviderKey,
+  {
+    payload: CloudRemoveProviderKeyInput,
+    error: Schema.Union([CloudCredentialError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsCloudCredentialsSaveTokenRpc = Rpc.make(WS_METHODS.cloudCredentialsSaveToken, {
+  payload: CloudSaveTokenInput,
+  success: CloudSaveTokenResult,
+  error: Schema.Union([CloudCredentialError, EnvironmentAuthorizationError]),
+});
+
+const WsCloudCredentialsRemoveTokenRpc = Rpc.make(WS_METHODS.cloudCredentialsRemoveToken, {
+  payload: CloudRemoveTokenInput,
+  error: Schema.Union([CloudCredentialError, EnvironmentAuthorizationError]),
 });
 
 const WsServerSearchAcpRegistryRpc = Rpc.make(WS_METHODS.serverSearchAcpRegistry, {
@@ -2555,6 +2599,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsPeerLinksPairLinkRpc,
   WsServerDiscoverSourceControlRpc,
   WsServerCheckSecretSourceRpc,
+  WsCloudCredentialsSummaryRpc,
+  WsCloudCredentialsSetProviderKeyRpc,
+  WsCloudCredentialsRemoveProviderKeyRpc,
+  WsCloudCredentialsSaveTokenRpc,
+  WsCloudCredentialsRemoveTokenRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,
   WsServerUninstallAcpRegistryManagedBinaryRpc,

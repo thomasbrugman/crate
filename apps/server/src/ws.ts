@@ -1,4 +1,8 @@
-import { GitCommandError, OrchestrationDispatchCommandError } from "@t3tools/contracts";
+import {
+  CloudCredentialError,
+  GitCommandError,
+  OrchestrationDispatchCommandError,
+} from "@t3tools/contracts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
@@ -189,6 +193,7 @@ import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
+import * as CredentialStore from "./sandbox/CredentialStore.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
@@ -734,6 +739,10 @@ const PROVIDER_STATUS_DEBOUNCE_MS = 200;
 // Middleware added later wraps middleware added earlier, so instrumentation wraps authorization.
 const ServerWsRpcGroup = WsRpcGroup.middleware(RpcInstrumentation);
 
+/** The store's error carries a reason and a name only, so it maps field by field. */
+const toCloudCredentialError = (error: CredentialStore.CredentialError) =>
+  new CloudCredentialError({ reason: error.reason, resource: error.resource });
+
 // RpcGroup.toLayer derives each handler's requirements by scanning every RPC in
 // the group, so its type cost grows with handlers × RPCs. Near 200 methods that
 // crosses TypeScript's instantiation limit and the layer's requirements degrade to
@@ -753,10 +762,16 @@ type SplitWsRpc = Extract<
 >;
 const isSplitWsRpc = (rpc: ServerWsRpc): rpc is SplitWsRpc =>
   SPLIT_WS_RPC_PREFIXES.some((prefix) => rpc._tag.startsWith(`${prefix}.`));
-const isOtherWsRpc = (rpc: ServerWsRpc): rpc is Exclude<ServerWsRpc, SplitWsRpc> =>
-  !isSplitWsRpc(rpc);
+// The cloud credential methods are a third small group so neither of the two above grows.
+type CloudWsRpc = Extract<ServerWsRpc, { readonly _tag: `cloudCredentials.${string}` }>;
+const isCloudWsRpc = (rpc: ServerWsRpc): rpc is CloudWsRpc =>
+  rpc._tag.startsWith("cloudCredentials.");
+type OtherWsRpc = Exclude<ServerWsRpc, SplitWsRpc | CloudWsRpc>;
+const isOtherWsRpc = (rpc: ServerWsRpc): rpc is OtherWsRpc =>
+  !isSplitWsRpc(rpc) && !isCloudWsRpc(rpc);
 const serverWsRpcs = Array.from(ServerWsRpcGroup.requests.values());
 const SplitWsRpcGroup = RpcGroup.make(...serverWsRpcs.filter(isSplitWsRpc));
+const CloudWsRpcGroup = RpcGroup.make(...serverWsRpcs.filter(isCloudWsRpc));
 const OtherWsRpcGroup = RpcGroup.make(...serverWsRpcs.filter(isOtherWsRpc));
 function toAuthAccessStreamEvent(
   change: Exclude<
@@ -1623,6 +1638,7 @@ export const layerWsRpc = (
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
       const sourceControlDiscovery = yield* SourceControlDiscovery.SourceControlDiscovery;
       const secretCheck = yield* SecretCheck.SecretCheck;
+      const cloudCredentials = yield* CredentialStore.CredentialStore;
       const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
       const textGenerators = yield* TextGenerators.TextGenerators;
       const sourceControlRepositories =
@@ -2875,6 +2891,30 @@ export const layerWsRpc = (
           }),
         [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
         [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
+        [WS_METHODS.cloudCredentialsSummary]: (_input) =>
+          cloudCredentials.summary().pipe(Effect.mapError(toCloudCredentialError)),
+        [WS_METHODS.cloudCredentialsSetProviderKey]: (input) =>
+          cloudCredentials
+            .setProviderKey(input.provider, input.value)
+            .pipe(Effect.mapError(toCloudCredentialError)),
+        [WS_METHODS.cloudCredentialsRemoveProviderKey]: (input) =>
+          cloudCredentials
+            .removeProviderKey(input.provider)
+            .pipe(Effect.mapError(toCloudCredentialError)),
+        [WS_METHODS.cloudCredentialsSaveToken]: (input) =>
+          cloudCredentials
+            .saveToken({
+              ...(input.id === undefined ? {} : { id: input.id }),
+              label: input.label,
+              scope: input.scope,
+              value: input.value,
+            })
+            .pipe(
+              Effect.map((id) => ({ id })),
+              Effect.mapError(toCloudCredentialError),
+            ),
+        [WS_METHODS.cloudCredentialsRemoveToken]: (input) =>
+          cloudCredentials.removeToken(input.id).pipe(Effect.mapError(toCloudCredentialError)),
         [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
           TraceDiagnostics.readTraceDiagnostics({
             traceFilePath: config.serverTracePath,
@@ -3794,10 +3834,13 @@ export const layerWsRpc = (
           ),
       });
       const splitHandlers: Pick<typeof handlers, SplitWsRpc["_tag"]> = handlers;
-      const otherHandlers: Pick<typeof handlers, Exclude<ServerWsRpc, SplitWsRpc>["_tag"]> =
-        handlers;
+      const cloudHandlers: Pick<typeof handlers, CloudWsRpc["_tag"]> = handlers;
+      const otherHandlers: Pick<typeof handlers, OtherWsRpc["_tag"]> = handlers;
       return Context.merge(
-        yield* SplitWsRpcGroup.toHandlers(splitHandlers),
+        Context.merge(
+          yield* SplitWsRpcGroup.toHandlers(splitHandlers),
+          yield* CloudWsRpcGroup.toHandlers(cloudHandlers),
+        ),
         yield* OtherWsRpcGroup.toHandlers(otherHandlers),
       );
     }),

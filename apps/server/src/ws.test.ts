@@ -11,6 +11,7 @@ import {
   AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
   AuthProvidersManageScope,
   type ManagedPolicySummary,
   type WorkflowRun,
@@ -60,6 +61,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -173,6 +175,7 @@ import * as TextGenerators from "./textGeneration/TextGenerators.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
+import * as CredentialStore from "./sandbox/CredentialStore.ts";
 import * as ServerConfigModule from "./config.ts";
 import * as Keybindings from "./keybindings.ts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
@@ -830,7 +833,7 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
 );
 
 // Build the production RPC layer; unrelated capabilities fail if this test calls them.
-const layerUnusedConfigRpcServices = Layer.mergeAll(
+const layerUnusedConfigRpcServicesExceptCredentials = Layer.mergeAll(
   Layer.mock(DocumentText.DocumentText)({}),
   Layer.mock(ServerSecretStore.ServerSecretStore)({}),
   Layer.mock(SecretCheck.SecretCheck)({}),
@@ -923,6 +926,11 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(WorkspaceFileSystem.WorkspaceFileSystem)({}),
   Layer.mock(WorktreeSetupTracker.WorktreeSetupTracker)({}),
   FeatureFlags.layerTest(),
+);
+
+const layerUnusedConfigRpcServices = Layer.mergeAll(
+  layerUnusedConfigRpcServicesExceptCredentials,
+  Layer.mock(CredentialStore.CredentialStore)({}),
 );
 
 const layerConfigSources = Layer.mergeAll(
@@ -3187,4 +3195,157 @@ it.effect("a session that can only read sees a workflow run but cannot steer it"
     );
     assert.deepEqual(calls, []);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+const cloudCredentialTags = [
+  WS_METHODS.cloudCredentialsSummary,
+  WS_METHODS.cloudCredentialsSetProviderKey,
+  WS_METHODS.cloudCredentialsRemoveProviderKey,
+  WS_METHODS.cloudCredentialsSaveToken,
+  WS_METHODS.cloudCredentialsRemoveToken,
+] as const;
+const cloudCredentialRpcs = WsRpcGroup.omit(
+  ...[...WsRpcGroup.requests.keys()].filter(
+    (
+      tag,
+    ): tag is Exclude<
+      keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+      (typeof cloudCredentialTags)[number]
+    > => !(cloudCredentialTags as ReadonlyArray<string>).includes(tag),
+  ),
+);
+
+/** A client for the cloud credential RPCs over a real credential store in a temp directory. */
+const makeCloudCredentialClient = Effect.fn("test.makeCloudCredentialClient")(function* (
+  scopes: ReadonlyArray<AuthEnvironmentScope>,
+) {
+  const realStore = CredentialStore.layer.pipe(
+    Layer.provide(ServerSecretStore.layer),
+    Layer.provide(
+      ServerConfigModule.layerTest(process.cwd(), { prefix: "t3-cloud-credentials-rpc-test-" }),
+    ),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+  // Built in the test's scope: the temp directory must outlive `RpcTest.makeClient`.
+  const storeContext = yield* Layer.build(realStore);
+  const services = Layer.mergeAll(
+    layerUnusedConfigRpcServicesExceptCredentials,
+    Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+    Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+    Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+    Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+    Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+    Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+    Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    Layer.succeedContext(storeContext),
+  );
+  return yield* RpcTest.makeClient(cloudCredentialRpcs).pipe(
+    Effect.provide(
+      layerWsRpc(
+        {
+          sessionId: AuthSessionId.make("cloud-credentials-test"),
+          subject: "cloud-credentials-test",
+          method: "browser-session-cookie",
+          scopes: [...scopes],
+        },
+        {},
+        yield* ServerBrowser.ServerBrowser,
+        () => Effect.void,
+        { secretReferences: true },
+      ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+    ),
+  );
+});
+
+const DUMMY_KEY = "sk-dummy-cloud-key-0123456789abcd";
+
+it.effect(
+  "a session without the settings-write scope is refused on every cloud credential RPC",
+  () =>
+    Effect.gen(function* () {
+      const client = yield* makeCloudCredentialClient([AuthOrchestrationReadScope]);
+      const refused = yield* Effect.all([
+        client[WS_METHODS.cloudCredentialsSummary]({}).pipe(Effect.flip),
+        client[WS_METHODS.cloudCredentialsSetProviderKey]({
+          provider: "anthropic",
+          value: DUMMY_KEY,
+        }).pipe(Effect.flip),
+        client[WS_METHODS.cloudCredentialsRemoveProviderKey]({ provider: "anthropic" }).pipe(
+          Effect.flip,
+        ),
+        client[WS_METHODS.cloudCredentialsSaveToken]({
+          label: "work",
+          scope: { kind: "all" },
+          value: DUMMY_KEY,
+        }).pipe(Effect.flip),
+        client[WS_METHODS.cloudCredentialsRemoveToken]({ id: "abcd1234" }).pipe(Effect.flip),
+      ]);
+      assert.deepEqual(
+        refused.map((error) => error._tag),
+        Array.from({ length: 5 }, () => "EnvironmentAuthorizationError"),
+      );
+      assert.isFalse(JSON.stringify(refused).includes(DUMMY_KEY));
+    }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect(
+  "a session with the settings-write scope saves keys and sees names only, never a value",
+  () =>
+    Effect.gen(function* () {
+      const logged: Array<string> = [];
+      const logger = Logger.make(({ message }) => {
+        logged.push(JSON.stringify(message));
+      });
+      const client = yield* makeCloudCredentialClient([AuthSettingsWriteScope]);
+      yield* Effect.gen(function* () {
+        yield* client[WS_METHODS.cloudCredentialsSetProviderKey]({
+          provider: "anthropic",
+          value: DUMMY_KEY,
+        });
+        const saved = yield* client[WS_METHODS.cloudCredentialsSaveToken]({
+          label: "work",
+          scope: { kind: "repos", repos: ["Acme/App"] },
+          value: `${DUMMY_KEY}-token`,
+        });
+        const summary = yield* client[WS_METHODS.cloudCredentialsSummary]({});
+        assert.deepEqual(summary, {
+          providers: [{ name: "anthropic", last4: "abcd" }],
+          tokens: [
+            {
+              id: saved.id,
+              label: "work",
+              scope: { kind: "repos", repos: ["acme/app"] },
+              last4: "oken",
+            },
+          ],
+        });
+        // Bad payloads fail with a reason and a name, never the value.
+        const bad = yield* Effect.all([
+          client[WS_METHODS.cloudCredentialsSetProviderKey]({
+            provider: "anthropic",
+            value: `${DUMMY_KEY}\n${DUMMY_KEY}`,
+          }).pipe(Effect.flip),
+          client[WS_METHODS.cloudCredentialsSaveToken]({
+            label: "",
+            scope: { kind: "all" },
+            value: DUMMY_KEY,
+          }).pipe(Effect.flip),
+        ]);
+        assert.deepEqual(
+          bad.map((error) => error._tag),
+          ["CloudCredentialError", "CloudCredentialError"],
+        );
+        const text = JSON.stringify([summary, saved, bad]);
+        assert.isFalse(text.includes(DUMMY_KEY));
+        yield* client[WS_METHODS.cloudCredentialsRemoveToken]({ id: saved.id });
+        yield* client[WS_METHODS.cloudCredentialsRemoveProviderKey]({ provider: "anthropic" });
+        assert.deepEqual(yield* client[WS_METHODS.cloudCredentialsSummary]({}), {
+          providers: [],
+          tokens: [],
+        });
+      }).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+      assert.isTrue(logged.every((line) => !line.includes(DUMMY_KEY)));
+    }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
