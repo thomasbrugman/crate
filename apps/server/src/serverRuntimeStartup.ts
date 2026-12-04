@@ -31,7 +31,7 @@ import * as Schema from "effect/Schema";
 
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
-import { sharedSandboxRuntime } from "./sandbox/SandboxRuntime.ts";
+import { boxIdleSweepLoop, sharedSandboxRuntime } from "./sandbox/SandboxRuntime.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import { flushCompileCache } from "./compileCache.ts";
 import * as Keybindings from "./keybindings.ts";
@@ -472,6 +472,9 @@ const sandboxCleanupAtStart = Effect.fn("serverRuntimeStartup.sandboxCleanup")(f
   // startup() reports its own failures in the result and never rejects.
   const report = yield* Effect.promise(() => runtime.startup());
   yield* Effect.logInfo("Sandbox cleanup at start", report);
+  // T26d: the Box sweep (hard age cap, opt-in idle destroy) for the server's lifetime. Without
+  // this nothing ever stops a Box on its own.
+  yield* Effect.forkScoped(boxIdleSweepLoop(runtime.lifecycle));
 });
 
 const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: StartupOptions) {
