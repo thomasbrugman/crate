@@ -42,13 +42,8 @@ import {
 import { readEnvironment, usePrimaryEnvironmentId } from "../state/environments";
 import { serverEnvironment } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
-import { requestConfirmDialogCheckbox } from "../confirmDialog";
-import {
-  cloudBoxArchiveConfirmCopy,
-  cloudBoxArchivePlan,
-  cloudBoxArchiveStopToast,
-  cloudBoxSessionIdFromTarget,
-} from "../lib/cloudBoxArchive.logic";
+import { cloudBoxSessionIdFromTarget } from "../lib/cloudBoxTargets";
+import { confirmCloudBoxArchive, stopCloudBoxAfterArchive } from "../lib/cloudBoxArchive";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import {
@@ -336,19 +331,8 @@ export function useThreadActionMenu(input: {
             readEnvironment(threadRef.environmentId)?.entry.target,
           );
           if (cloudBoxSessionId !== null && primaryEnvironmentId !== null) {
-            const copy = cloudBoxArchiveConfirmCopy(thread.title);
-            const answer = await settlePromise(() =>
-              Promise.resolve(
-                requestConfirmDialogCheckbox(copy.message, {
-                  checkboxLabel: copy.checkboxLabel,
-                }) ?? { confirmed: false, checked: false },
-              ),
-            );
-            if (answer._tag === "Failure" || !answer.value.confirmed) return;
-            const plan = cloudBoxArchivePlan({
-              confirmed: true,
-              stopBoxChecked: answer.value.checked,
-            });
+            const plan = await confirmCloudBoxArchive(thread.title);
+            if (plan === "skip") return;
             let didArchive = false;
             const archiveResult = await archiveThread(threadRef, {
               onArchived: () => {
@@ -365,20 +349,11 @@ export function useThreadActionMenu(input: {
               return;
             }
             if (plan === "archive-and-stop" && didArchive) {
-              const stopResult = await stopCloudBox({
-                environmentId: primaryEnvironmentId,
-                input: { sessionId: cloudBoxSessionId },
+              await stopCloudBoxAfterArchive({
+                primaryEnvironmentId,
+                sessionId: cloudBoxSessionId,
+                stopBox: stopCloudBox,
               });
-              const stopped =
-                stopResult._tag === "Success" &&
-                (stopResult.value.kind === "stopped" || stopResult.value.kind === "notFound");
-              toastManager.add(
-                stackedThreadToast({
-                  ...(stopped
-                    ? cloudBoxArchiveStopToast("stopped")
-                    : cloudBoxArchiveStopToast("failed")),
-                }),
-              );
             }
             return;
           }

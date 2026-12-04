@@ -37,9 +37,10 @@ export function cloudBoxArchiveConfirmCopy(
   };
 }
 
-/** The stop result after an archive with the checkbox on. */
+/** The stop result after an archive with the checkbox on; a thrown CloudSessionError's message wins. */
 export function cloudBoxArchiveStopToast(
   outcome: "stopped" | "failed",
+  contractMessage?: string | null,
   resolve: MessageResolver = m,
 ): { readonly type: "success" | "warning"; readonly title: string; readonly description?: string } {
   return outcome === "stopped"
@@ -47,6 +48,6 @@ export function cloudBoxArchiveStopToast(
     : {
         type: "warning",
         title: resolve(msg("Thread archived, but the box is still running")),
-        description: resolve(msg("Stop it in Settings, Cloud box.")),
+        description: contractMessage ?? resolve(msg("Stop it in Settings, Cloud box.")),
       };
 }

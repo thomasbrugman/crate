@@ -106,3 +106,45 @@ const isCloudSessionError = Schema.is(CloudSessionError);
 export function cloudBoxThrownMessage(error: unknown): string | null {
   return isCloudSessionError(error) ? error.message : null;
 }
+
+/** T25b review: one in-flight start per composer, so a second send never starts a second Box. */
+export class CloudBoxStartGuard {
+  readonly #ref: { current: boolean };
+
+  constructor(ref: { current: boolean }) {
+    this.#ref = ref;
+  }
+
+  /** True when this call claimed the send; false when a send is already in flight. */
+  tryClaim(): boolean {
+    if (this.#ref.current) return false;
+    this.#ref.current = true;
+    return true;
+  }
+
+  release(): void {
+    this.#ref.current = false;
+  }
+}
+
+/**
+ * T25b review: a failure after `started` stops the Box by recorded id. When that stop also
+ * failed, the toast must say a Box is running and point at Settings, Cloud box.
+ */
+export function cloudBoxStartFailureToast(
+  input: { readonly boxCleanedUp: boolean; readonly errorMessage: string | null },
+  resolve: MessageResolver = m,
+): { readonly type: "error" | "warning"; readonly title: string; readonly description?: string } {
+  if (input.boxCleanedUp) {
+    return {
+      type: "error",
+      title: resolve(msg("Could not start the cloud box")),
+      ...(input.errorMessage !== null ? { description: input.errorMessage } : {}),
+    };
+  }
+  return {
+    type: "warning",
+    title: resolve(msg("Could not start the cloud box")),
+    description: resolve(msg("A box is still running. Stop it in Settings, Cloud box.")),
+  };
+}

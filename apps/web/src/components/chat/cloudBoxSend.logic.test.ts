@@ -1,7 +1,9 @@
 import { CloudSessionError } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  CloudBoxStartGuard,
   cloudBoxCostWarningToast,
+  cloudBoxStartFailureToast,
   cloudBoxStartOutcome,
   cloudBoxThrownMessage,
 } from "./cloudBoxSend.logic";
@@ -138,5 +140,38 @@ describe("cloudBoxThrownMessage", () => {
   it("returns null for errors it cannot name", () => {
     expect(cloudBoxThrownMessage(new Error("boom"))).toBeNull();
     expect(cloudBoxThrownMessage("boom")).toBeNull();
+  });
+});
+
+describe("CloudBoxStartGuard", () => {
+  it("rejects a second claim until released (double send never starts two Boxes)", () => {
+    const ref = { current: false };
+    const guard = new CloudBoxStartGuard(ref);
+    expect(guard.tryClaim()).toBe(true);
+    expect(guard.tryClaim()).toBe(false);
+    guard.release();
+    expect(guard.tryClaim()).toBe(true);
+  });
+});
+
+describe("cloudBoxStartFailureToast", () => {
+  it("reports the error when the Box was stopped after a failed start", () => {
+    const toast = cloudBoxStartFailureToast({
+      boxCleanedUp: true,
+      errorMessage: "port already in use",
+    });
+    expect(toast.type).toBe("error");
+    expect(toast.title).toBe("Could not start the cloud box");
+    expect(toast.description).toBe("port already in use");
+  });
+
+  it("says a Box is still running when the cleanup stop failed too", () => {
+    const toast = cloudBoxStartFailureToast({
+      boxCleanedUp: false,
+      errorMessage: "port already in use",
+    });
+    expect(toast.type).toBe("warning");
+    expect(toast.title).toBe("Could not start the cloud box");
+    expect(toast.description).toBe("A box is still running. Stop it in Settings, Cloud box.");
   });
 });

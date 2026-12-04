@@ -78,4 +78,12 @@ describe("cloudBoxArchiveStopToast", () => {
       description: "Stop it in Settings, Cloud box.",
     });
   });
+
+  it("a failed stop shows the contract's message when the stop threw a CloudSessionError", () => {
+    expect(cloudBoxArchiveStopToast("failed", "box is already stopped")).toEqual({
+      type: "warning",
+      title: "Thread archived, but the box is still running",
+      description: "box is already stopped",
+    });
+  });
 });
