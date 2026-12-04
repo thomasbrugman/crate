@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -29,6 +30,11 @@ import type {
   ServerAuthInternalError,
   ServerAuthInvalidCredentialError,
 } from "./EnvironmentAuth.ts";
+import {
+  BOX_CREDENTIAL_ENV,
+  BOX_SESSION_EXPIRES_AT,
+  resolveBoxCredentialAuth,
+} from "./BoxCredentialAuth.ts";
 import * as PayloadSigner from "./PayloadSigner.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import {
@@ -601,6 +607,36 @@ const make = Effect.gen(function* () {
       .pipe(
         Effect.mapError(
           (cause) => new SessionCredentialIssueError({ sessionId: devAuth.sessionId, cause }),
+        ),
+      );
+  }
+
+  // A session Box's server keeps one owner session for the host gateway's credential header, so
+  // WebSocket tickets and the sessions list work for it like for any other session.
+  const boxAuth = resolveBoxCredentialAuth(
+    yield* Config.String(BOX_CREDENTIAL_ENV).pipe(Config.withDefault("")),
+  );
+  if (boxAuth) {
+    yield* authSessions
+      .createIfAbsent({
+        sessionId: boxAuth.sessionId,
+        subject: "crate-box-credential",
+        scopes: AuthAdministrativeClientScopes,
+        method: "bearer-access-token",
+        client: {
+          label: "Host gateway",
+          ipAddress: null,
+          userAgent: null,
+          deviceType: "unknown",
+          os: null,
+          browser: null,
+        },
+        issuedAt: yield* DateTime.now,
+        expiresAt: BOX_SESSION_EXPIRES_AT,
+      })
+      .pipe(
+        Effect.mapError(
+          (cause) => new SessionCredentialIssueError({ sessionId: boxAuth.sessionId, cause }),
         ),
       );
   }
