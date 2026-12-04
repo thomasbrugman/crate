@@ -11,6 +11,11 @@
  */
 import { join } from "node:path";
 
+import type * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
+
 import { BoxLifecycle, type BoxLifecycleOptions, type BoxRecord } from "./BoxLifecycle.ts";
 import { sweepSnapshots } from "./EnvironmentSetup.ts";
 import { makeUpstashProvider, type CrateSandboxProvider } from "./SandboxProvider.ts";
@@ -18,6 +23,42 @@ import { SnapshotJournal } from "./SnapshotJournal.ts";
 import { SnapshotRegistry } from "./SnapshotRegistry.ts";
 
 export const SANDBOX_DIR_NAME = "sandbox";
+
+/** T26d: how often the Box sweep (hard age cap, opt-in idle destroy) runs. */
+export const BOX_SWEEP_INTERVAL = "5 minutes";
+
+/**
+ * T26d: one sweep round. Destroys by recorded id only (BoxLifecycle); a destroy the provider
+ * refuses keeps the record, so the next round retries. The round itself never fails the loop:
+ * a failure is logged with the error name (never a message, which could echo command output)
+ * and the next round tries again.
+ */
+class BoxIdleSweepError extends Schema.TaggedError<BoxIdleSweepError>()("BoxIdleSweepError", {
+  cause: Schema.Unknown,
+}) {}
+
+export const runBoxIdleSweep = (lifecycle: Pick<BoxLifecycle, "idleSweep">): Effect.Effect<void> =>
+  Effect.tryPromise({
+    try: () => lifecycle.idleSweep(),
+    catch: (cause) => new BoxIdleSweepError({ cause }),
+  }).pipe(
+    Effect.tap((destroyed) =>
+      destroyed.length > 0
+        ? Effect.logInfo("Cloud box sweep destroyed recorded boxes", { count: destroyed.length })
+        : Effect.void,
+    ),
+    Effect.catch((error) =>
+      Effect.logWarning("Cloud box sweep failed; the next round retries", {
+        error: error.cause instanceof Error ? error.cause.name : "unknown",
+      }),
+    ),
+  );
+
+/** T26d: the sweep on a timer, first run right away. Fork it scoped for the server's lifetime. */
+export const boxIdleSweepLoop = (
+  lifecycle: Pick<BoxLifecycle, "idleSweep">,
+  interval: Duration.Input = BOX_SWEEP_INTERVAL,
+) => runBoxIdleSweep(lifecycle).pipe(Effect.repeat(Schedule.spaced(interval)));
 
 export interface SandboxRuntime {
   readonly provider: CrateSandboxProvider;

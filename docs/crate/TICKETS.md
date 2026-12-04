@@ -147,6 +147,7 @@ Blocked by: T25. Done when: the list matches the registry, stop removes a Box an
 ## T26d. Schedule the Box age-cap sweep
 
 `BoxLifecycle.idleSweep` (hard age cap, default 6 h, and opt-in idle destroy) is never called, so no Box stops on its own. Call it from the server layer on a timer (every few minutes), destroying only recorded ids, logging failures and retrying, with the hard age cap on by default. Must land before T25c makes starts live.
+Status: in review (serverRuntimeStartup forks `boxIdleSweepLoop`, 5-minute interval).
 Blocked by: T26a. Done when: a recorded Box older than the cap is destroyed and unrecorded by the sweep in a test with a fake clock, a failed destroy is retried on the next run, and a Box inside the cap is untouched.
 
 ## T27. Docs refresh for UI wiring
