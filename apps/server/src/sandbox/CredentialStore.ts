@@ -7,6 +7,7 @@
  * `sessionSecrets`, whose result goes to the Box as SDK `secrets`, never as env.
  */
 import * as Context from "effect/Context";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -393,12 +394,13 @@ export const make = Effect.gen(function* () {
         do tokenId = yield* newTokenId;
         while (index.some((t) => t.id === tokenId));
       }
+      const now = yield* Clock.currentTimeMillis;
       const entry: TokenEntry = {
         id: tokenId!,
         label: cleanLabel,
         scope: parsedScope,
         last4: lastFour(clean),
-        createdAt: existing?.createdAt ?? Date.now(),
+        createdAt: existing?.createdAt ?? now,
       };
       // Secret first, then the index, as for provider keys.
       yield* secrets
