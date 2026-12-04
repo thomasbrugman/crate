@@ -945,4 +945,5 @@ it("splits a megabyte of approval text the same way as a short one", () => {
   // Every other character named: one run each.
   expect(count(fill("a\r"))).toEqual([size, size / 2]);
   expect(count(fill("a"))).toEqual([1, 0]);
-});
+  // Megabyte-sized inputs: the default 5 s limit flakes on a loaded CI runner.
+}, 30_000);
