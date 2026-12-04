@@ -1,4 +1,4 @@
-// @effect-diagnostics globalConsole:off
+// @effect-diagnostics globalConsole:off globalTimers:off
 /**
  * Ticket T25a (2/2): the server's cloud session service (design/T25-cloud-thread.md).
  *
