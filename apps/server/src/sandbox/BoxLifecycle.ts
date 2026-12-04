@@ -54,7 +54,7 @@ export interface BoxLifecycleOptions {
   readonly now?: () => number;
 }
 
-const isNotFound = (cause: unknown): boolean =>
+export const isNotFound = (cause: unknown): boolean =>
   /not[ -]?found|404|does not exist/i.test(cause instanceof Error ? cause.message : String(cause));
 const SAFE_ID = /^[A-Za-z0-9._-]{1,200}$/;
 const locks = new Map<string, Promise<void>>();
@@ -78,13 +78,19 @@ export class BoxLifecycle {
   }
 
   /** Record a new session Box (call right after create). */
-  async register(sessionId: string, box: CrateBox, meta: { repo: string; branch: string }): Promise<void> {
+  async register(
+    sessionId: string,
+    box: CrateBox,
+    meta: { repo: string; branch: string },
+  ): Promise<void> {
     if (!box.id || !SAFE_ID.test(box.id)) {
       // The Box exists and may hold secrets: an untrackable Box must not keep running.
       await box.destroy().catch((cause) => {
         console.warn("crate: could not destroy an untrackable box", cause);
       });
-      throw new Error("this box has no usable provider id; it was destroyed because it cannot be tracked");
+      throw new Error(
+        "this box has no usable provider id; it was destroyed because it cannot be tracked",
+      );
     }
     const boxId = box.id;
     await this.mutate((data) => {
@@ -150,7 +156,11 @@ export class BoxLifecycle {
    * Server start: reconnect each RECORDED box by id. A box the provider no longer has is
    * dropped (its session starts a fresh one). Returns what happened, by session id.
    */
-  async reconcile(): Promise<{ kept: string[]; dropped: string[]; errors: Array<{ sessionId: string; error: string }> }> {
+  async reconcile(): Promise<{
+    kept: string[];
+    dropped: string[];
+    errors: Array<{ sessionId: string; error: string }>;
+  }> {
     const kept: string[] = [];
     const dropped: string[] = [];
     const errors: Array<{ sessionId: string; error: string }> = [];
@@ -169,7 +179,10 @@ export class BoxLifecycle {
           dropped.push(record.sessionId);
         } else {
           // Not "gone": the Box may be running with secrets. Keep it tracked, surface it.
-          errors.push({ sessionId: record.sessionId, error: cause instanceof Error ? cause.message : String(cause) });
+          errors.push({
+            sessionId: record.sessionId,
+            error: cause instanceof Error ? cause.message : String(cause),
+          });
         }
       }
     }
@@ -206,7 +219,8 @@ export class BoxLifecycle {
     await this.o.restartServer(record, box);
     await this.mutate((data) => {
       const current = data.boxes[sessionId];
-      if (current) data.boxes[sessionId] = { ...current, state: "running", lastActivity: this.now() };
+      if (current)
+        data.boxes[sessionId] = { ...current, state: "running", lastActivity: this.now() };
     });
     return "restarted";
   }
@@ -275,7 +289,10 @@ export class BoxLifecycle {
           } catch (cause) {
             // A failed checkpoint keeps the Box (work is not lost); only the hard cap overrides.
             if (!force) throw cause;
-            console.warn(`crate: checkpoint failed before the hard-cap destroy of ${record.boxId}`, cause);
+            console.warn(
+              `crate: checkpoint failed before the hard-cap destroy of ${record.boxId}`,
+              cause,
+            );
           }
         }
         await box.destroy();
@@ -348,16 +365,27 @@ function emptyData(): LifecycleData {
 
 function parse(raw: string): LifecycleData {
   const data = JSON.parse(raw) as LifecycleData;
-  if (typeof data !== "object" || data === null || data.version !== 1 || typeof data.boxes !== "object" || data.boxes === null) {
+  if (
+    typeof data !== "object" ||
+    data === null ||
+    data.version !== 1 ||
+    typeof data.boxes !== "object" ||
+    data.boxes === null
+  ) {
     throw new Error("unknown box registry shape");
   }
   const boxes = Object.create(null) as Record<string, BoxRecord>;
   for (const [key, r] of Object.entries(data.boxes)) {
     if (
-      typeof r === "object" && r !== null && r.sessionId === key &&
-      typeof r.boxId === "string" && SAFE_ID.test(r.boxId) &&
-      typeof r.repo === "string" && typeof r.branch === "string" &&
-      typeof r.createdAt === "number" && typeof r.lastActivity === "number" &&
+      typeof r === "object" &&
+      r !== null &&
+      r.sessionId === key &&
+      typeof r.boxId === "string" &&
+      SAFE_ID.test(r.boxId) &&
+      typeof r.repo === "string" &&
+      typeof r.branch === "string" &&
+      typeof r.createdAt === "number" &&
+      typeof r.lastActivity === "number" &&
       (r.state === "running" || r.state === "paused")
     ) {
       boxes[key] = { ...r };

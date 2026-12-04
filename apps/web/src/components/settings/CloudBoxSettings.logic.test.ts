@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  boxAgeText,
+  boxCapText,
   credentialFailure,
   endingText,
   parseRepoList,
@@ -53,5 +55,22 @@ describe("credentialFailure", () => {
   it("separates storage trouble from a rejected input", () => {
     expect(credentialFailure({ reason: "storage" })).toBe("storage");
     expect(credentialFailure({ reason: "invalid-value" })).toBe("invalid");
+  });
+});
+
+describe("boxAgeText", () => {
+  it("counts minutes, then hours, then days", () => {
+    expect(boxAgeText(0, 90_000)).toBe("1 min");
+    expect(boxAgeText(0, 3 * 3_600_000)).toBe("3 h");
+    expect(boxAgeText(0, 50 * 3_600_000)).toBe("2 d");
+    expect(boxAgeText(10_000, 0)).toBe("0 min");
+  });
+});
+
+describe("boxCapText", () => {
+  it("counts running Boxes only and flags the cap", () => {
+    const boxes = [{ status: "running" }, { status: "paused" }, { status: "unknown" }] as const;
+    expect(boxCapText({ boxes, cap: 2 })).toEqual({ running: 1, cap: 2, atCap: false });
+    expect(boxCapText({ boxes: [{ status: "running" }], cap: 1 }).atCap).toBe(true);
   });
 });

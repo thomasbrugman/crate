@@ -1,4 +1,5 @@
 import type {
+  CloudBoxList,
   CloudCredentialSummary,
   CloudProviderKeyName,
   CloudTokenScope,
@@ -16,6 +17,8 @@ import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import {
+  boxAgeText,
+  boxCapText,
   endingText,
   TOKEN_SCOPE_KINDS,
   tokenFormProblem,
@@ -126,6 +129,7 @@ function CloudBoxKeys({ environmentId }: { readonly environmentId: EnvironmentId
         canWrite={canWrite}
         onChanged={refresh}
       />
+      <RunningBoxesSection environmentId={environmentId} canWrite={canWrite} />
     </>
   );
 }
@@ -468,5 +472,150 @@ function AddTokenForm(props: {
         </Button>
       </div>
     </div>
+  );
+}
+
+function RunningBoxesSection(props: {
+  readonly environmentId: EnvironmentId;
+  readonly canWrite: boolean;
+}) {
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const loadList = useAtomCommand(serverEnvironment.cloudSessionsList, QUIET);
+  const stopBox = useAtomCommand(serverEnvironment.cloudSessionsStop, QUIET);
+  const [list, setList] = useState<CloudBoxList | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const [stopping, setStopping] = useState<string | null>(null);
+  const [stopFailed, setStopFailed] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    const response = await loadList({ environmentId: props.environmentId, input: {} });
+    if (response._tag === "Success") {
+      setList(response.value);
+      setLoadFailed(false);
+    } else {
+      setLoadFailed(true);
+    }
+  }, [props.environmentId, loadList]);
+
+  useEffect(() => {
+    void refresh();
+    // Load once per environment; the list refreshes after a stop and on request.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.environmentId]);
+
+  const stop = async (sessionId: string) => {
+    setStopping(sessionId);
+    setStopFailed(null);
+    const response = await stopBox({ environmentId: props.environmentId, input: { sessionId } });
+    if (response._tag !== "Success") setStopFailed(sessionId);
+    setConfirming(null);
+    setStopping(null);
+    // A failed stop leaves the Box listed; read the list again either way.
+    await refresh();
+  };
+
+  const statusLabel = (status: CloudBoxList["boxes"][number]["status"]) =>
+    status === "running"
+      ? gt("Running")
+      : status === "paused"
+        ? gt("Paused")
+        : gt("Status unknown");
+
+  const cap = list === null ? null : boxCapText(list);
+  return (
+    <SettingsSection {...setting("cloud-box-running")}>
+      {list === null ? (
+        <p className="px-4 py-3 text-sm text-muted-foreground">
+          {loadFailed ? (
+            <T>Could not load the running boxes from this environment.</T>
+          ) : (
+            <T>Loading running boxes.</T>
+          )}
+        </p>
+      ) : list.boxes.length === 0 ? (
+        <p className="px-4 py-3 text-sm text-muted-foreground">
+          <T>No cloud boxes are running.</T>
+        </p>
+      ) : (
+        list.boxes.map((box) => (
+          <SettingsRow
+            key={box.sessionId}
+            title={`${box.repo} (${box.branch})`}
+            description={gt("{status}, up {age}", {
+              status: statusLabel(box.status),
+              age: boxAgeText(box.startedAt, Date.now()),
+            })}
+            control={
+              props.canWrite ? (
+                confirming === box.sessionId ? (
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-muted-foreground">
+                      <T>Delete this box? Anything running in it is lost.</T>
+                    </span>
+                    <Button
+                      size="xs"
+                      variant="destructive"
+                      disabled={stopping !== null}
+                      onClick={() => void stop(box.sessionId)}
+                    >
+                      <T>Yes, stop it</T>
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={stopping !== null}
+                      onClick={() => setConfirming(null)}
+                    >
+                      <T>Cancel</T>
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={stopping !== null}
+                    onClick={() => {
+                      setStopFailed(null);
+                      setConfirming(box.sessionId);
+                    }}
+                  >
+                    <T>Stop</T>
+                  </Button>
+                )
+              ) : null
+            }
+          >
+            {stopFailed === box.sessionId ? (
+              <p className="pt-2 text-xs text-destructive" role="alert">
+                <T>Could not stop this box. It is still listed, so you can try again.</T>
+              </p>
+            ) : null}
+          </SettingsRow>
+        ))
+      )}
+      {cap !== null ? (
+        <p className="px-4 py-3 text-xs text-muted-foreground">
+          {cap.atCap
+            ? gt(
+                "{running} of {cap} boxes are running. New cloud boxes are refused until one stops.",
+                {
+                  running: cap.running,
+                  cap: cap.cap,
+                },
+              )
+            : gt("{running} of {cap} boxes are running. Paused boxes are not counted.", {
+                running: cap.running,
+                cap: cap.cap,
+              })}
+        </p>
+      ) : null}
+      <div className="px-4 pb-3">
+        <Button size="xs" variant="outline" onClick={() => void refresh()}>
+          <T>Refresh</T>
+        </Button>
+      </div>
+    </SettingsSection>
   );
 }
