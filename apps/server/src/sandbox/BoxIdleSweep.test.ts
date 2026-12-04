@@ -184,7 +184,8 @@ it.effect("T26e: a refused destroy reports nothing and keeps the gateway entry",
       setNow(1_000_000 + 61_000);
       yield* adjustUntil(() => destroys === 1);
       assert.deepStrictEqual(destroyedIds, []);
-      yield* adjustUntil(() => destroys === 2);
+      // The counter moves before the destroy resolves; wait for the callback itself.
+      yield* adjustUntil(() => destroyedIds.length === 1);
       assert.deepStrictEqual(destroyedIds, ["cs_old"]);
     }),
   );
