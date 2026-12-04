@@ -20,18 +20,23 @@ const record: BoxRecord = {
   server: { command: "crate serve", cwd: "/workspace/repo", env: {} },
 };
 
-const fakeBox = (status: string, failOn?: string) => {
+const fakeBox = (status: string, failOn?: string, hang?: boolean) => {
   const calls: string[] = [];
   const box: CrateBox = {
     id: "box-1",
     start: () => Promise.reject(new Error("not used")),
     preview: () => Promise.reject(new Error("not used")),
-    run: async (command) => {
+    run: (command) => {
       calls.push(command);
+      if (hang) return new Promise(() => {});
       if (failOn && command.includes(failOn)) {
-        return { ok: false, stdout: "", stderr: "boom" };
+        return Promise.resolve({ ok: false, stdout: "", stderr: "boom" });
       }
-      return { ok: true, stdout: command.includes("status --porcelain") ? status : "", stderr: "" };
+      return Promise.resolve({
+        ok: true,
+        stdout: command.includes("status --porcelain") ? status : "",
+        stderr: "",
+      });
     },
     writeFile: () => Promise.reject(new Error("not used")),
     readFile: () => Promise.reject(new Error("not used")),
@@ -52,26 +57,46 @@ describe("checkpointBoxWorkingTree", () => {
     expect(calls).toEqual([]);
   });
 
-  it("does nothing for a clean tree", async () => {
+  it("skips the commit for a clean tree but still pushes earlier commits", async () => {
     const { box, calls } = fakeBox("");
     await checkpointBoxWorkingTree(record, box);
-    expect(calls.length).toBe(1);
+    expect(calls.length).toBe(2);
     expect(calls[0]).toContain("status --porcelain");
+    expect(calls[1]).toContain("push --force origin 'HEAD:refs/heads/crate-checkpoint/box-1'");
   });
 
-  it("commits and pushes a dirty tree, in order, through the pinned helper", async () => {
+  it("commits and pushes a dirty tree, in order, to the checkpoint side branch", async () => {
     const { box, calls } = fakeBox(" M file.ts\n");
     await checkpointBoxWorkingTree(record, box);
     expect(calls.length).toBe(4);
     expect(calls[0]).toContain("status --porcelain");
-    expect(calls[1]).toContain("add -A");
+    expect(calls[1]).toContain("add -A -- .");
     expect(calls[2]).toContain("commit -m");
     expect(calls[2]).toContain("user.name=crate");
-    expect(calls[3]).toContain("push origin 'HEAD:t25b-cloud-start'");
+    expect(calls[3]).toContain("push --force origin 'HEAD:refs/heads/crate-checkpoint/box-1'");
     for (const command of calls) {
       expect(command).toContain("GIT_TERMINAL_PROMPT='0'");
       expect(command).toContain("credential.https://github.com.helper");
       expect(command).toContain("-C '/workspace/repo'");
+    }
+  });
+
+  it("never stages common secret paths, so they cannot persist in history", async () => {
+    const { box, calls } = fakeBox("?? .env\n");
+    await checkpointBoxWorkingTree(record, box);
+    const add = calls[1];
+    expect(add).toContain("add -A -- .");
+    for (const excluded of [
+      ":(exclude).env",
+      ":(exclude).env.*",
+      ":(exclude)**/.env",
+      ":(exclude)**/.env.*",
+      ":(exclude)*.pem",
+      ":(exclude)**/*.pem",
+      ":(exclude)*.key",
+      ":(exclude)**/*.key",
+    ]) {
+      expect(add).toContain(`'${excluded}'`);
     }
   });
 
@@ -84,6 +109,14 @@ describe("checkpointBoxWorkingTree", () => {
   it("a failed status throws and never commits", async () => {
     const { box, calls } = fakeBox("", "status");
     await expect(checkpointBoxWorkingTree(record, box)).rejects.toThrow("checkpoint status failed");
+    expect(calls.length).toBe(1);
+  });
+
+  it("a stalled command is a failure after the timeout, so the sweep can proceed", async () => {
+    const { box, calls } = fakeBox("", undefined, true);
+    await expect(checkpointBoxWorkingTree(record, box, { timeoutMs: 20 })).rejects.toThrow(
+      "checkpoint status failed (timeout)",
+    );
     expect(calls.length).toBe(1);
   });
 });
