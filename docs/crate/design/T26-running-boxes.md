@@ -24,3 +24,41 @@ Stop verify (T26b follow-up): only a "not found" answer proves the Box is gone. 
 - Pure helpers (`boxAgeText`, `boxCapText`) are unit tested. The screen itself has no component test here; it follows the keys section pattern and is checked by typecheck.
 
 Not in this change: the reopen path (T26c).
+
+## T26c (reopen): design, before code
+
+Problem (SPEC addendum 11). After a Host restart the gateway registry (in memory) is empty and the per-Box credential is gone, so `/box/<id>/` answers nothing for a Box that is still running, and a Box whose server died (provider pause, crash) has no way back. Today only the start-up reconcile exists, and `BoxLifecycle.ensureRunning` has hooks (`isHealthy`, `restartServer`) that nothing supplies.
+
+### Choice: derive the credential, do not store it
+
+The credential is `HMAC-SHA256(hostKey, "crate-box-credential:" + sessionId)`, hex. `hostKey` is 32 random bytes kept in the host's existing server secret store (created on first use, never sent anywhere). After a restart the Host can compute the credential for any recorded session, so it never has to store one per Box and never has to ask a Box to change its credential.
+
+Why not a new random credential per reopen: the Box has the old one in its creation-time environment, a process env override would need the Box server restarted while a turn may be running (that kills the turn), and the Host would still have to hand the new value to the Box. Why not store the credential per Box: a second place for a bearer to leak, and the T25 design already says it is never stored.
+
+What this changes in code: `startCloudSession` takes a `credentialFor(sessionId)` function instead of generating random bytes, and picks the session id before the Box is created (it already builds the id after; the order moves, nothing else). Boxes started before this change keep working until stopped (their random credential is lost on restart, and reopen answers `unavailable` for them, see below). Nothing has started a real Box yet, so this is a clean cut.
+
+### Reopen steps (`cloudSessions.reopen`, settings-write scope)
+
+1. Find the record (no record: `notFound`, nothing touched).
+2. Connect by recorded id. Not found: drop the record, answer `gone`. Other failure or timeout: `unreachable`, record kept.
+3. Health check through the gateway-style request to the Box server with the derived credential (a cheap authenticated GET, 5 s timeout). Answers: re-add the gateway entry (`preview`, derived credential header), answer `ready` with `restarted: false`. A running turn is not touched.
+4. Not answering: start the crate server again in the same Box with the same command and the working directory of the checkout (`startServerInBox`, same env as at start, `restarted: true`). Secrets are not sent again: the Box keeps the creation-time environment (provider key, repo token, credential), which the provider documents and the pause/resume e2e verified. If the server still does not answer within the ready timeout, answer `unhealthy`, keep the record and the Box, and leave the decision (Stop) to the owner.
+5. `restarted: true` is returned so the page can say the processes in that Box died and any turn that was running is gone.
+
+### Single flight and key rotation
+
+- Reopen is single-flight per session id: a second reopen for a session that is already being reopened waits for the first and returns its answer. Two racing reopens of a dead Box would otherwise both start the server. Test: two concurrent reopens of a dead Box start the server once and both answer `ready` with `restarted: true`.
+- Rotating `hostKey`: the Box keeps the credential from its creation-time environment, even across an in-place server restart, so after a rotation every running Box fails the health check (`unhealthy`) until it is stopped. Rotation therefore means "stop all Boxes, then rotate". It gets no separate mechanism in this round; if one is wanted it needs its own design.
+
+### Limits and open points
+
+- Box processes die on a provider pause. crate never pauses, but the platform may. Step 4 covers it; the page says so.
+- "Creation-time environment survives a new process" is proven for pause/resume in the e2e but not for a fresh `box.start` after a server crash on a real Box. The real-Box smoke test can check it cheaply (kill the server process, reopen, look for the same credential header being accepted) and the test Box is throwaway. Until then a failure shows as `unhealthy`, not as a silent success.
+- The gateway re-registration after a Host restart is lazy (on reopen) not eager: the start-up reconcile only checks the Box exists. An owner who opens an old thread triggers the reopen. A later step could re-register all at start-up.
+- Derived credentials mean one leaked `hostKey` exposes every Box server. It is as sensitive as the saved provider keys, which the Host already holds; it stays in the same store and is never logged.
+
+### Tests planned
+
+HMAC credential is stable per session and differs across sessions and across host keys; start uses the derived credential for both the Box env and the gateway header; reopen with a healthy Box re-registers and starts nothing; reopen with a dead server restarts it once and says so; reopen of a Box the provider no longer has drops the record; reopen with an unreachable provider keeps the record; two concurrent reopens of a dead Box start the server once; a Box that stays unhealthy keeps its record and answers `unhealthy`; no Box key touches nothing; scope refusal in the ws test; no secret or credential in any answer or log line.
+
+Reviewer answers: a derived credential is accepted (domain-separated HMAC, key in the same secret store); lazy re-registration is enough this round.
