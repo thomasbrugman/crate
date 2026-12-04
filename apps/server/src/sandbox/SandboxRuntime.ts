@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off
 /**
  * Composition root for the sandbox module (T6 4b). One place builds the provider, the snapshot
  * registry and journal, and the Box lifecycle under the server's state directory, and exposes
@@ -48,10 +48,27 @@ export const runBoxIdleSweep = (
     Effect.tap((destroyed) => {
       // T26e: a destroyed Box's gateway entry goes with it, or a swept Box keeps answering.
       // Only ids the sweep actually destroyed are reported; a refused destroy keeps its entry.
-      if (onDestroyed) for (const sessionId of destroyed) onDestroyed(sessionId);
-      return destroyed.length > 0
-        ? Effect.logInfo("Cloud box sweep destroyed recorded boxes", { count: destroyed.length })
-        : Effect.void;
+      // A throwing callback must not kill the loop: the next round still sweeps.
+      let callbackFailures = 0;
+      if (onDestroyed)
+        for (const sessionId of destroyed) {
+          try {
+            onDestroyed(sessionId);
+          } catch {
+            callbackFailures += 1;
+          }
+        }
+      return Effect.gen(function* () {
+        if (callbackFailures > 0)
+          yield* Effect.logWarning(
+            "Cloud box sweep cleanup callback failed; the next round retries",
+            { callbackFailures },
+          );
+        if (destroyed.length > 0)
+          yield* Effect.logInfo("Cloud box sweep destroyed recorded boxes", {
+            count: destroyed.length,
+          });
+      });
     }),
     Effect.catch((error) =>
       Effect.logWarning("Cloud box sweep failed; the next round retries", {
@@ -129,8 +146,15 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
   const journal = new SnapshotJournal(join(dir, "snapshots.journal.json"));
 
   // Idle destroy is opt-in (CRATE_IDLE_STOP_MINUTES) and needs a busy probe, which the session
-  // integration supplies. Without one it stays off rather than destroy a Box blind.
+  // integration supplies. Without one it stays off rather than destroy a Box blind. T26f: no
+  // busy probe exists yet (SPEC addendum 9), so the option is inert - say so once instead of
+  // ignoring it silently.
   const idleMinutes = positiveNumber(options.env.CRATE_IDLE_STOP_MINUTES);
+  if (idleMinutes !== undefined && !options.isBusy) {
+    console.warn(
+      "crate: CRATE_IDLE_STOP_MINUTES is set but no busy probe is wired, so idle destroy stays off (SPEC addendum 9). The hard age cap still applies.",
+    );
+  }
   const maxHours = positiveNumber(options.env.CRATE_IDLE_STOP_MAX_HOURS);
   const lifecycle = new BoxLifecycle({
     provider,

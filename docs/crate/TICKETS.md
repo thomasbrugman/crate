@@ -159,6 +159,7 @@ Blocked by: T26d. Done when: a sweep destroy also drops the gateway entry in a t
 ## T26f. Wire isBusy for the idle destroy, or document it as inert
 
 `BoxLifecycle.idleSweep` takes an opt-in idle destroy (`CRATE_IDLE_STOP_MINUTES`), but nothing reports whether a Box is busy, so the option cannot work as named. Either wire a busy probe (a turn running in the Box) or document the option as inert until one exists. Small; decide before T25c makes starts live.
+Status: in review (decision: documented inert per SPEC addendum 9 - SELF-HOSTING and design/T6-refresh-lifetime say so, and the server logs once at start when the option is set without a probe; the sweep's onDestroyed callback can no longer kill the loop).
 Blocked by: T26d. Done when: the idle destroy skips a busy Box in a test, or the option is documented as inert wherever it is named.
 
 ## T26g. Checkpoint a busy Box before the hard cap destroys it

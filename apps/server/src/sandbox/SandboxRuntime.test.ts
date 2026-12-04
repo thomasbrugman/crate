@@ -2,7 +2,7 @@
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, describe, expect, it, vi } from "vite-plus/test";
 
 import { createSandboxRuntime, isSandboxConfigured } from "./SandboxRuntime.ts";
 import { makeMemoryProvider } from "./SandboxProvider.ts";
@@ -91,18 +91,35 @@ describe("sandbox runtime", () => {
     expect(await runtime.listBoxes()).toEqual([]);
   });
 
-  it("keeps idle destroy off without a busy probe, even when asked for", async () => {
+  it("keeps idle destroy off without a busy probe, even when asked for, and says so", async () => {
     const env = { CRATE_IDLE_STOP_MINUTES: "30" };
-    expect(() =>
-      createSandboxRuntime({ stateDir: "/tmp/x", env, provider: makeMemoryProvider() }),
-    ).not.toThrow();
-    expect(() =>
-      createSandboxRuntime({
-        stateDir: "/tmp/x",
-        env,
-        provider: makeMemoryProvider(),
-        isBusy: async () => false,
-      }),
-    ).not.toThrow();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      expect(() =>
+        createSandboxRuntime({ stateDir: "/tmp/x", env, provider: makeMemoryProvider() }),
+      ).not.toThrow();
+      // T26f: the option is inert without a busy probe (SPEC addendum 9) - one warning, not silence.
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]![0]).toContain("CRATE_IDLE_STOP_MINUTES");
+
+      warn.mockClear();
+      expect(() =>
+        createSandboxRuntime({
+          stateDir: "/tmp/x",
+          env,
+          provider: makeMemoryProvider(),
+          isBusy: async () => false,
+        }),
+      ).not.toThrow();
+      expect(warn).not.toHaveBeenCalled();
+
+      warn.mockClear();
+      expect(() =>
+        createSandboxRuntime({ stateDir: "/tmp/x", env: {}, provider: makeMemoryProvider() }),
+      ).not.toThrow();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

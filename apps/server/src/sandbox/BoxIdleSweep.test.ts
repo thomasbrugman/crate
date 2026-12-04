@@ -190,3 +190,38 @@ it.effect("T26e: a refused destroy reports nothing and keeps the gateway entry",
     }),
   );
 });
+
+it.effect("T26f: a throwing onDestroyed callback does not kill the sweep loop", () =>
+  Effect.gen(function* () {
+    let calls = 0;
+    const memory = makeMemoryProvider();
+    const dir = yield* Effect.promise(() => mkdtemp(join(tmpdir(), "crate-sweep-")));
+    yield* Effect.addFinalizer(() =>
+      Effect.promise(() => rm(dir, { recursive: true, force: true })),
+    );
+    let now = 1_000_000;
+    const lifecycle = new BoxLifecycle({
+      provider: memory,
+      path: join(dir, "boxes.json"),
+      maxAgeMs: 60_000,
+      now: () => now,
+    });
+    yield* boxIdleSweepLoop(lifecycle, {
+      onDestroyed: () => {
+        calls += 1;
+        throw new Error("gateway registry exploded");
+      },
+    }).pipe(Effect.forkScoped);
+    yield* registerBox(lifecycle, memory, "cs_old");
+    now = 1_000_000 + 61_000;
+    yield* adjustUntil(() => calls > 0);
+    assert.strictEqual((yield* Effect.promise(() => lifecycle.list())).length, 0);
+    // The loop survived the throw: a newly aged Box is swept on a later round.
+    now = 1_000_000 + 62_000;
+    yield* registerBox(lifecycle, memory, "cs_old_too");
+    now = 1_000_000 + 122_000;
+    yield* adjustUntil(() => calls > 1);
+    assert.strictEqual(calls, 2);
+    assert.strictEqual((yield* Effect.promise(() => lifecycle.list())).length, 0);
+  }).pipe(Effect.scoped),
+);

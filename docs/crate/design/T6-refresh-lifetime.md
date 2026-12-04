@@ -136,7 +136,7 @@ behind (named `sdk-v1-<size>-<uuid>`), and any such snapshot carries the Box's c
 environment — the session's API keys (restore-verified in the pause/resume e2e). The
 observed behavior is inconsistent (one auto-snapshot across several dedicated runs, with
 ~15-25 s of lag), so the design assumes the worst: EVERY session Box carries secrets, so
-crate never pauses one. `CRATE_IDLE_STOP_MINUTES` (default 0 = off) DESTROYS an idle Box
+crate never pauses one. `CRATE_IDLE_STOP_MINUTES` (default 0 = off) DESTROYS an idle Box (INERT TODAY, T26f: no busy probe is wired, so the option changes nothing and the server logs that at start; SPEC addendum 9 keeps idle destroy off until one exists)
 instead: the state that matters is safe, because T3 checkpoints are commits and session
 Boxes are built from the secrets-free setup snapshot, and the next open starts a fresh Box.
 The idle test is BOTH signals, not one: no browser tab attached at the gateway AND the
