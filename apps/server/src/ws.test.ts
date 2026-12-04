@@ -175,6 +175,7 @@ import * as TextGenerators from "./textGeneration/TextGenerators.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
+import * as CloudSessions from "./sandbox/CloudSessions.ts";
 import * as CredentialStore from "./sandbox/CredentialStore.ts";
 import * as ServerConfigModule from "./config.ts";
 import * as Keybindings from "./keybindings.ts";
@@ -931,6 +932,7 @@ const layerUnusedConfigRpcServicesExceptCredentials = Layer.mergeAll(
 const layerUnusedConfigRpcServices = Layer.mergeAll(
   layerUnusedConfigRpcServicesExceptCredentials,
   Layer.mock(CredentialStore.CredentialStore)({}),
+  Layer.mock(CloudSessions.CloudSessions)({}),
 );
 
 const layerConfigSources = Layer.mergeAll(
@@ -3203,6 +3205,7 @@ const cloudCredentialTags = [
   WS_METHODS.cloudCredentialsRemoveProviderKey,
   WS_METHODS.cloudCredentialsSaveToken,
   WS_METHODS.cloudCredentialsRemoveToken,
+  WS_METHODS.cloudSessionsStart,
 ] as const;
 const cloudCredentialRpcs = WsRpcGroup.omit(
   ...[...WsRpcGroup.requests.keys()].filter(
@@ -3239,6 +3242,7 @@ const makeCloudCredentialClient = Effect.fn("test.makeCloudCredentialClient")(fu
     Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
     Layer.mock(ServerEnvironment.ServerEnvironment)({}),
     Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    Layer.mock(CloudSessions.CloudSessions)({}),
     Layer.succeedContext(storeContext),
   );
   return yield* RpcTest.makeClient(cloudCredentialRpcs).pipe(
@@ -3281,10 +3285,15 @@ it.effect(
           value: DUMMY_KEY,
         }).pipe(Effect.flip),
         client[WS_METHODS.cloudCredentialsRemoveToken]({ id: "abcd1234" }).pipe(Effect.flip),
+        client[WS_METHODS.cloudSessionsStart]({
+          repo: "acme/app",
+          branch: "main",
+          harness: "claudeAgent",
+        }).pipe(Effect.flip),
       ]);
       assert.deepEqual(
         refused.map((error) => error._tag),
-        Array.from({ length: 5 }, () => "EnvironmentAuthorizationError"),
+        Array.from({ length: 6 }, () => "EnvironmentAuthorizationError"),
       );
       assert.isFalse(JSON.stringify(refused).includes(DUMMY_KEY));
     }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),

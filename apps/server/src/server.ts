@@ -91,6 +91,7 @@ import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
 import { BUILT_IN_SOURCE_CONTROL_DRIVER_LIST } from "./sourceControl/sourceControlDefinitions.ts";
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
+import * as CloudSessions from "./sandbox/CloudSessions.ts";
 import * as CredentialStore from "./sandbox/CredentialStore.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
@@ -793,7 +794,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(RuntimeLayer.layerEventInfrastructure),
   Layer.provideMerge(Layer.merge(ProjectStore.layer, ThreadSearch.layer)),
   // Merged into one step: this pipe chain is at the type checker's depth limit.
-  Layer.provideMerge(Layer.merge(SecretCheck.layer, CredentialStore.layer)),
+  Layer.provideMerge(
+    Layer.merge(SecretCheck.layer, Layer.provideMerge(CloudSessions.layer, CredentialStore.layer)),
+  ),
   Layer.provideMerge(SecretResolver.layer),
   // Above the settings it writes when a theme is applied.
   Layer.provideMerge(EnvironmentTheme.layer),
