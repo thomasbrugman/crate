@@ -316,7 +316,11 @@ it.effect("scoped tokens: the most specific scope wins, ties go to the newest", 
       });
       const pick = (repo: string, repoVisibility?: "public" | "private") =>
         store
-          .sessionSecrets({ provider: "openai", repo, repoVisibility })
+          .sessionSecrets({
+            provider: "openai",
+            repo,
+            ...(repoVisibility === undefined ? {} : { repoVisibility }),
+          })
           .pipe(Effect.map((s) => s.GITHUB_TOKEN));
       assert.strictEqual(yield* pick("acme/app", "private"), TOKEN_P);
       assert.strictEqual(yield* pick("acme/app", "public"), TOKEN_A);
