@@ -135,7 +135,7 @@ Blocked by: T4 (module done). Done when: keys can be added and removed in the UI
 ## T25. Start a thread in a cloud box
 
 "Cloud box" choice on the new-thread screen (SPEC addendum 5 to 7). Claude Code and Codex only. Missing key blocks the start with a link to Settings. No Environment snapshot: show the setup-prompt button. Server creates the session Box with injected secrets, registers it with the gateway (mount with the real session check, CSRF and origin checks from T20), records the Box id, and the UI connects as a remote environment.
-Status: split into T25a (server, 2 PRs), T25b (web) and T25c (setup button), see design/T25-cloud-thread.md. T25a PR 1 (start module, tests) merged; PR 2 (RPC and service) in review. Still to do in T25a: gateway mount, Box-server credential header.
+Status: split into T25a (server, 2 PRs), T25b (web) and T25c (setup button), see design/T25-cloud-thread.md. T25a PR 1 (start module, tests) merged; PR 2 (RPC and service) merged; PR 3 (gateway mount) in review. PR 4 (Box-server credential header) merged.
 Blocked by: T24, T16, T5. Done when: with the in-memory provider, a thread starts in a Box, runs a prompt and shows the result, and a missing key or missing snapshot shows the right message. The setup-prompt button runs the agent in a large Box and returns the t3.json Setup script change uncommitted (SPEC addendum 7); if the copy-back step grows, split it into its own ticket. The real-Box smoke test (SPEC addendum 13, Codex via the owner's ChatGPT device login, throwaway Box) runs once after T25 is merged, under the retro rules.
 
 ## T26. Running Boxes list, stop button and cap
