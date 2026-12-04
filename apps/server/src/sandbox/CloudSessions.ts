@@ -18,7 +18,7 @@ import * as ServerConfig from "../config.ts";
 import type { GatewayBox } from "./BoxGateway.ts";
 import { startCloudSession, type CloudSessionStartDeps } from "./CloudSessionStart.ts";
 import { CredentialStore, isValidRepo, type CredentialError } from "./CredentialStore.ts";
-import { createSandboxRuntime, type SandboxRuntime } from "./SandboxRuntime.ts";
+import { sharedSandboxRuntime, type SandboxRuntime } from "./SandboxRuntime.ts";
 import { isSafeBranchName } from "./SessionStart.ts";
 
 export class CloudSessions extends Context.Service<
@@ -55,11 +55,15 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
   const config = yield* ServerConfig.ServerConfig;
   const env = yield* Config.all({
     UPSTASH_BOX_API_KEY: Config.String("UPSTASH_BOX_API_KEY").pipe(Config.withDefault("")),
+    CRATE_IDLE_STOP_MINUTES: Config.String("CRATE_IDLE_STOP_MINUTES").pipe(Config.withDefault("")),
+    CRATE_IDLE_STOP_MAX_HOURS: Config.String("CRATE_IDLE_STOP_MAX_HOURS").pipe(
+      Config.withDefault(""),
+    ),
     CRATE_BOX_SERVER_COMMAND: Config.String("CRATE_BOX_SERVER_COMMAND").pipe(
       Config.withDefault(""),
     ),
   });
-  const runtime = options.runtime ?? createSandboxRuntime({ stateDir: config.stateDir, env });
+  const runtime = options.runtime ?? sharedSandboxRuntime({ stateDir: config.stateDir, env });
   const serverCommand = (options.serverCommand ?? env.CRATE_BOX_SERVER_COMMAND).trim();
   const boxes = new Map<string, GatewayBox>();
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());

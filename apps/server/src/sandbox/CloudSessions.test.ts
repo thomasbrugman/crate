@@ -13,7 +13,7 @@ import * as ServerConfig from "../config.ts";
 import * as CloudSessions from "./CloudSessions.ts";
 import * as CredentialStore from "./CredentialStore.ts";
 import { makeMemoryProvider } from "./SandboxProvider.ts";
-import { createSandboxRuntime } from "./SandboxRuntime.ts";
+import { createSandboxRuntime, sharedSandboxRuntime } from "./SandboxRuntime.ts";
 
 const KEY = "sk-ant-test-value-0123456789";
 const REQUEST = { repo: "acme/app", branch: "main", harness: "claudeAgent" } as const;
@@ -147,4 +147,58 @@ it.effect("resolveBox knows no Box that this server did not start", () =>
       assert.isUndefined(service.resolveBox("cs_unknown"));
     }),
   ),
+);
+
+it.effect("start-failed is the answer when the start itself throws, with no Box left", () =>
+  Effect.gen(function* () {
+    const dir = yield* Effect.promise(() => mkdtemp(join(tmpdir(), "crate-cloudsessions-")));
+    yield* Effect.addFinalizer(() =>
+      Effect.promise(() => rm(dir, { recursive: true, force: true })),
+    );
+    const provider = { ...makeMemoryProvider(), hasSnapshot: async () => true };
+    const runtime = createSandboxRuntime({ stateDir: dir, env: {}, provider });
+    assert.ok(runtime);
+    yield* Effect.promise(() =>
+      runtime.registry.set("snapshot-key", {
+        snapshotId: "snap-1",
+        createdAt: 1,
+        group: { repo: "acme/app", branch: "main", provider: "memory", providerAccount: "a" },
+      }),
+    );
+    const layer = Layer.effect(
+      CloudSessions.CloudSessions,
+      CloudSessions.make({ runtime, serverCommand: "crate serve" }),
+    ).pipe(
+      Layer.provideMerge(CredentialStore.layer),
+      Layer.provideMerge(ServerSecretStore.layer),
+      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "crate-cloudsessions-" })),
+      Layer.provideMerge(platform()),
+    );
+    const context = yield* Layer.build(layer);
+    const store = yield* CredentialStore.CredentialStore.pipe(Effect.provideContext(context));
+    const service = yield* CloudSessions.CloudSessions.pipe(Effect.provideContext(context));
+    yield* store.setProviderKey("anthropic", KEY);
+    const error = yield* Effect.flip(service.start(REQUEST));
+    assert.strictEqual(error.reason, "start-failed");
+    assert.strictEqual((yield* Effect.promise(() => runtime.lifecycle.list())).length, 0);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("the start-up cleanup and the cloud session service share one runtime", () =>
+  Effect.sync(() => {
+    const options = {
+      stateDir: "/tmp/crate-shared-runtime-test",
+      env: { UPSTASH_BOX_API_KEY: "k" },
+    };
+    const first = sharedSandboxRuntime(options);
+    const second = sharedSandboxRuntime(options);
+    assert.ok(first);
+    assert.strictEqual(second?.lifecycle, first.lifecycle);
+    assert.strictEqual(second?.registry, first.registry);
+    assert.strictEqual(second?.journal, first.journal);
+    assert.strictEqual(
+      sharedSandboxRuntime({ stateDir: "/tmp/crate-shared-none", env: {} }),
+      undefined,
+    );
+  }),
 );
