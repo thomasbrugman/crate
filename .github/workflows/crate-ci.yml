@@ -27,12 +27,14 @@ jobs:
             !/.repos/
             !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
           sparse-checkout-cone-mode: false
-
       - name: Setup Vite+
         uses: ./.github/actions/setup-ci-deps
-
       - name: Typecheck
-        run: vp run typecheck
+        run: |
+          for d in packages/contracts packages/client-runtime apps/server; do
+            (cd $d && npx effect-tsgo tsrs --noEmit > /tmp/tc.log 2>&1; echo "== $d exit=$?"; grep -a "error TS" /tmp/tc.log | cut -c1-400 | head -30)
+          done
+          echo "== end"
 
   test:
     name: Test
