@@ -125,3 +125,33 @@ Blocked by: none.
 
 Follow-up to T12 (which covered pair.ts, connect.ts and their tests). Still printing t3/T3 to users: apps/server/src/cli/up.ts (~22 hits), service.ts (~33), doctor.ts, environment.ts:221, server.ts:81, startupAccess.ts:307, peerLink.ts, the apps/web and apps/mobile UIs, and docs/user/_. Same rules as T12: crate for self-references, keep "T3 Connect"/T3 account wording for the hosted upstream relay, keep feedback subject names (FeedbackReport.ts is the API contract), T3CODE\__ env vars, .t3 paths, t3.json, and the npm channel string in invocation.ts.
 Blocked by: T12.
+
+## T24. Cloud box settings: keys screen
+
+New Settings category "Cloud box" with the keys screen (SPEC addendum 1 to 4). Add, replace and remove the Anthropic key and OpenAI key. Add, replace and remove GitHub tokens, each with a scope (private only, public only, all, specific repos). Server RPC on top of `CredentialStore`; token scope extends the store and the session lookup (the saved token whose scope matches the repo wins). Saved keys show "saved" and the last 4 characters only, never the value. Contracts in `packages/contracts`, translations for new copy, web client only.
+Blocked by: T4 (module done). Done when: keys can be added and removed in the UI, the file store shows them with mode 0600, and no response, log or test snapshot contains a key value.
+
+## T25. Start a thread in a cloud box
+
+"Cloud box" choice on the new-thread screen (SPEC addendum 5 to 7). Claude Code and Codex only. Missing key blocks the start with a link to Settings. No Environment snapshot: show the setup-prompt button. Server creates the session Box with injected secrets, registers it with the gateway (mount with the real session check, CSRF and origin checks from T20), records the Box id, and the UI connects as a remote environment.
+Blocked by: T24, T16, T5. Done when: with the in-memory provider, a thread starts in a Box, runs a prompt and shows the result, and a missing key or missing snapshot shows the right message. The setup-prompt button runs the agent in a large Box and returns the t3.json Setup script change uncommitted (SPEC addendum 7); if the copy-back step grows, split it into its own ticket. The real-Box smoke test (SPEC addendum 13, Codex via the owner's ChatGPT device login, throwaway Box) runs once after T25 is merged, under the retro rules.
+
+## T26. Running Boxes list, stop button and cap
+
+Running-Boxes list in the Cloud box category (SPEC addendum 8, 9). Lists only recorded Boxes. Stop asks first and deletes the Box by id, then verifies it is gone. Configurable cap on running Boxes (default 5), checked at session start with a clear message. Configurable warning at 4 or more running Boxes, at most once per hour. List survives a crate restart (recorded ids, "unknown status" if the provider is unreachable). Also wire the reopen path from SPEC addendum 11: health check and restart of the Box's crate server with secrets re-injected.
+Blocked by: T25. Done when: the list matches the registry, stop removes a Box and its record, and a start over the cap is refused with a message.
+
+## T27. Docs refresh for UI wiring
+
+Update SELF-HOSTING.md (status, provider keys screen, Box list, cap, cost note) and mark T4, T6 and T16 open items done in this file. Add the per-Box subdomain isolation launch blocker to the known gaps. Add one line to the provider keys section: until T29, Claude Code and Codex in a Box both need an API key, and subscription logins are not used.
+Blocked by: T26. Done when: the docs match what works.
+
+## T29. Subscription (OAuth) login for harnesses in Boxes
+
+Next priority after T24 to T27, before T28. Let the owner use his ChatGPT (Codex) subscription, and later Claude, from cloud sessions (SPEC addendum 14). Starts with a design and a terms check, not code: confirm what OpenAI and Anthropic allow for a self-hosted tool that signs a Box in on the owner's own account, then choose where the login lives (Host or Box), how refresh-token rotation is handled, and how the owner revokes it. Rules that hold already: never snapshot a Box that holds a login, never read or log the auth file, destroy the Box by recorded id after use. The Codex route to check first is `codex login --device-auth` (needs device-code sign-in enabled in the owner's ChatGPT security settings).
+Blocked by: T24, T25. Done when: the design is reviewed with the terms question answered or explicitly accepted by the owner, then a Codex session in a Box runs on the subscription login and a scan finds no auth file in any snapshot.
+
+## T28. Box usage and cost next to token usage (optional)
+
+Show Box usage and a dollar value next to the existing token usage display, if the provider data is available. Display currency configurable with a manual rate. Separate small piece; does not block T24 to T27. Verify first what usage data Upstash exposes.
+Blocked by: T26.
