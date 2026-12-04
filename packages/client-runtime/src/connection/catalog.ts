@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 
 import {
   BearerConnectionTarget,
+  GatewayConnectionTarget,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
@@ -86,6 +87,14 @@ export class PrimaryConnectionRegistration extends Schema.TaggedClass<PrimaryCon
   },
 ) {}
 
+/** T25b: a cloud Box behind the Host's gateway; auth is the same-origin session plus the gateway. */
+export class GatewayConnectionRegistration extends Schema.TaggedClass<GatewayConnectionRegistration>()(
+  "GatewayConnectionRegistration",
+  {
+    target: GatewayConnectionTarget,
+  },
+) {}
+
 export class RelayConnectionRegistration extends Schema.TaggedClass<RelayConnectionRegistration>()(
   "RelayConnectionRegistration",
   {
@@ -115,6 +124,7 @@ export class SshConnectionRegistration extends Schema.TaggedClass<SshConnectionR
 export const ConnectionRegistration = Schema.Union([
   RelayConnectionRegistration,
   BearerConnectionRegistration,
+  GatewayConnectionRegistration,
   SshConnectionRegistration,
 ]);
 export type ConnectionRegistration = typeof ConnectionRegistration.Type;
@@ -137,6 +147,7 @@ export function connectionRegistrationCatalogEntry(
   switch (registration._tag) {
     case "PrimaryConnectionRegistration":
     case "RelayConnectionRegistration":
+    case "GatewayConnectionRegistration":
       return {
         target: registration.target,
         profile: Option.none(),

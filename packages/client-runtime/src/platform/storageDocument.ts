@@ -63,6 +63,9 @@ function connectionIdOf(target: ConnectionTarget): string | null {
     case "PrimaryConnectionTarget":
     case "RelayConnectionTarget":
       return null;
+    case "GatewayConnectionTarget":
+      // Unique per Box (the URL carries the session id), so Boxes never share a route key.
+      return target.httpBaseUrl;
     case "BearerConnectionTarget":
     case "SshConnectionTarget":
       return target.connectionId;
@@ -133,6 +136,7 @@ export function registerConnectionInCatalog(
 
   switch (registration._tag) {
     case "RelayConnectionRegistration":
+    case "GatewayConnectionRegistration":
       return next;
     case "BearerConnectionRegistration":
     case "SshConnectionRegistration":
