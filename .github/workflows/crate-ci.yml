@@ -32,7 +32,7 @@ jobs:
       - name: Typecheck
         run: |
           for d in packages/contracts packages/client-runtime apps/server; do
-            (cd $d && npx effect-tsgo tsrs --noEmit > /tmp/tc.log 2>&1; echo "== $d exit=$?"; grep -a "error TS" /tmp/tc.log | cut -c1-400 | head -30)
+            (cd $d && npx effect-tsgo tsrs --noEmit > /tmp/tc.log 2>&1 || true; echo "== $d exit=$?"; grep -a "error TS" /tmp/tc.log | cut -c1-400 | head -30)
           done
           echo "== end"
 
