@@ -62,6 +62,7 @@ In-memory provider only: started (secrets, recorded id, gateway entry, preview),
 Tests (`BoxGatewayMount.test.ts`, real Node servers): other paths untouched, no session, bad session, missing scope, unknown box id after the session check, proxied request carries the Box credential and not the cookie, cross-site POST refused, upgrade without a session refused, and no gateway installed falls through.
 
 Still to come in T25a: the Box-server credential header (PR 4). Nothing can start a Box from the UI yet, so the mount has nothing to proxy until T25b and T25c.
+
 ## What PR 4 adds (Box-server credential header)
 
 - `auth/BoxCredentialAuth.ts`. When `CRATE_BOX_CREDENTIAL` is set in a crate server's environment (only a session Box sets it) and is at least 32 characters, a request carrying `X-Crate-Box-Credential` with the same value is the owner's session (administrative scopes, method `bearer-access-token`). The compare is constant time over SHA-256 digests. A wrong or missing header falls through to the normal checks; with the variable unset or too short, the header does nothing and a normal server is unchanged.
