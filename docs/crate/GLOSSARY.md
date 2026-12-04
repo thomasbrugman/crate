@@ -11,3 +11,7 @@
 - **Harness**: the coding agent CLI running in a Box (Claude Code, Codex, others later).
 - **Credential store**: host-side storage of API keys. Keys are injected into a Box when a session starts and never written into a snapshot.
 - **Upstream sync**: the script that merges the newest stable pingdotgg/t3code tag into crate through a PR.
+- **Cloud box settings**: the Settings category with the provider keys, GitHub tokens and the running-Boxes list.
+- **Token scope**: which repos a saved GitHub token may be used for: private only, public only, all, or a list of repos.
+- **Box cap**: the configurable maximum of Boxes crate runs at once.
+- **Setup prompt**: the standard prompt sent to the default provider to set up a project's Box dependencies and environment when no Environment snapshot exists.
