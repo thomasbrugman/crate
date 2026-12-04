@@ -435,10 +435,10 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     (startsCloudBox === true
       ? gt("Starts a cloud box")
       : compactsBeforeSend
-      ? gt("Summarize {tokens} tokens of history, then send", { tokens: compactTokens })
-      : isRunning && !isEditingQueuedMessage && canSteer
-        ? dispatchTooltip
-        : submitLabel);
+        ? gt("Summarize {tokens} tokens of history, then send", { tokens: compactTokens })
+        : isRunning && !isEditingQueuedMessage && canSteer
+          ? dispatchTooltip
+          : submitLabel);
 
   const isBusyOrHeld = isSendBusy || isSendHeld;
   const sendButton = (

@@ -10,10 +10,7 @@ import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
 import { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
 import type { ConnectionRegistration } from "@t3tools/client-runtime/connection";
 
-import {
-  CloudBoxEnvironmentError,
-  makeRegisterCloudBoxEnvironment,
-} from "./cloudBoxEnvironment";
+import { CloudBoxEnvironmentError, makeRegisterCloudBoxEnvironment } from "./cloudBoxEnvironment";
 
 const DESCRIPTOR: ExecutionEnvironmentDescriptor = {
   environmentId: "env-box-1" as ExecutionEnvironmentDescriptor["environmentId"],
@@ -61,9 +58,9 @@ describe("makeRegisterCloudBoxEnvironment", () => {
     Effect.gen(function* () {
       const { layer, registrations } = makeFakeRegistry();
       yield* Effect.gen(function* () {
-        const result = yield* makeRegisterCloudBoxEnvironment(() =>
-          Effect.succeed(DESCRIPTOR),
-        )(INPUT);
+        const result = yield* makeRegisterCloudBoxEnvironment(() => Effect.succeed(DESCRIPTOR))(
+          INPUT,
+        );
         expect(result.environmentId).toBe("env-box-1");
         expect(registrations).toHaveLength(1);
         const registration = registrations[0];
@@ -100,9 +97,9 @@ describe("makeRegisterCloudBoxEnvironment", () => {
         Effect.fail(new CloudBoxEnvironmentError({ message: "registry down" })),
       );
       yield* Effect.gen(function* () {
-        const error = yield* makeRegisterCloudBoxEnvironment(() =>
-          Effect.succeed(DESCRIPTOR),
-        )(INPUT).pipe(Effect.flip);
+        const error = yield* makeRegisterCloudBoxEnvironment(() => Effect.succeed(DESCRIPTOR))(
+          INPUT,
+        ).pipe(Effect.flip);
         expect(error).toBeInstanceOf(CloudBoxEnvironmentError);
         expect(error.message).toBe("crate could not connect to the cloud box.");
       }).pipe(Effect.provide(layer));

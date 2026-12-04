@@ -1848,7 +1848,9 @@ export function useComposerSend(input: ComposerSendInput) {
             type: "warning",
             title: m(msg("Attachments stay on this machine")),
             description: m(
-              msg("Remove attachments before starting a cloud box; it cannot see this machine's files."),
+              msg(
+                "Remove attachments before starting a cloud box; it cannot see this machine's files.",
+              ),
             ),
           }),
         );

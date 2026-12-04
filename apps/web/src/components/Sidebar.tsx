@@ -1512,7 +1512,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       readEnvironment(threadRef.environmentId)?.entry.target,
     );
     if (cloudBoxSessionId !== null && primaryEnvironmentId !== null) {
-      await reopenCloudBox({ environmentId: primaryEnvironmentId, input: { sessionId: cloudBoxSessionId } });
+      await reopenCloudBox({
+        environmentId: primaryEnvironmentId,
+        input: { sessionId: cloudBoxSessionId },
+      });
     }
     return router.navigate({
       to: "/$environmentId/$threadId",

@@ -42,7 +42,9 @@ function reportStartFailure(title: string, error: unknown) {
       type: "error",
       title,
       description:
-        cloudBoxThrownMessage(error) ?? thrownErrorMessage(error, m) ?? m(msg("An error occurred.")),
+        cloudBoxThrownMessage(error) ??
+        thrownErrorMessage(error, m) ??
+        m(msg("An error occurred.")),
     }),
   );
 }

@@ -45,9 +45,7 @@ describe("cloudBoxArchivePlan", () => {
   });
 
   it("stops the Box only when the checkbox is ticked", () => {
-    expect(cloudBoxArchivePlan({ confirmed: true, stopBoxChecked: true })).toBe(
-      "archive-and-stop",
-    );
+    expect(cloudBoxArchivePlan({ confirmed: true, stopBoxChecked: true })).toBe("archive-and-stop");
   });
 
   it("does nothing when cancelled", () => {

@@ -3895,7 +3895,9 @@ export default function ChatView(props: ChatViewProps) {
                                 supportsQuestionAttachments={supportsQuestionAttachments}
                                 maxFileAttachmentBytes={maxFileAttachmentBytes}
                                 routeKind={routeKind}
-                                startsCloudBox={routeKind === "draft" && draftThread?.cloudBox === true}
+                                startsCloudBox={
+                                  routeKind === "draft" && draftThread?.cloudBox === true
+                                }
                                 routeThreadRef={routeThreadRef}
                                 draftId={draftId}
                                 activeThreadId={activeThreadId}

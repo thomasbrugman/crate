@@ -93,9 +93,7 @@ export function ConfirmDialogHost() {
         </AlertDialogHeader>
         {state.status === "confirming" && state.checkboxLabel !== null ? (
           <label className="flex items-center gap-2 text-sm text-foreground">
-            <Checkbox
-              onCheckedChange={(checked) => setConfirmDialogCheckbox(checked === true)}
-            />
+            <Checkbox onCheckedChange={(checked) => setConfirmDialogCheckbox(checked === true)} />
             {state.checkboxLabel}
           </label>
         ) : null}

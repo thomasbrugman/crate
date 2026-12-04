@@ -64,13 +64,13 @@ describe("cloudBoxStartOutcome", () => {
       title: "Add your Anthropic API key in Settings",
       action: "cloud-settings",
     });
-    expect(
-      cloudBoxStartOutcome({ kind: "missingKey", provider: "openai" }, noSetup),
-    ).toMatchObject({
-      kind: "blocked",
-      title: "Add your OpenAI API key in Settings",
-      action: "cloud-settings",
-    });
+    expect(cloudBoxStartOutcome({ kind: "missingKey", provider: "openai" }, noSetup)).toMatchObject(
+      {
+        kind: "blocked",
+        title: "Add your OpenAI API key in Settings",
+        action: "cloud-settings",
+      },
+    );
   });
 
   it("maps noSnapshot to a setup action only when setup exists", () => {
