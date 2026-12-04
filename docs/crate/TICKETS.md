@@ -144,6 +144,11 @@ Running-Boxes list in the Cloud box category (SPEC addendum 8, 9). Lists only re
 Status: split into T26a (server list, stop, cap, warning), T26b (web list and stop button) and T26c (reopen path), see design/T26-running-boxes.md. T26a (server) merged; T26b (web list and stop button) in review; T26c (reopen) to do.
 Blocked by: T25. Done when: the list matches the registry, stop removes a Box and its record, and a start over the cap is refused with a message.
 
+## T26d. Schedule the Box age-cap sweep
+
+`BoxLifecycle.idleSweep` (hard age cap, default 6 h, and opt-in idle destroy) is never called, so no Box stops on its own. Call it from the server layer on a timer (every few minutes), destroying only recorded ids, logging failures and retrying, with the hard age cap on by default. Must land before T25c makes starts live.
+Blocked by: T26a. Done when: a recorded Box older than the cap is destroyed and unrecorded by the sweep in a test with a fake clock, a failed destroy is retried on the next run, and a Box inside the cap is untouched.
+
 ## T27. Docs refresh for UI wiring
 
 Update SELF-HOSTING.md (status, provider keys screen, Box list, cap, cost note) and mark T4, T6 and T16 open items done in this file. Add the per-Box subdomain isolation launch blocker to the known gaps. Add one line to the provider keys section: until T29, Claude Code and Codex in a Box both need an API key, and subscription logins are not used.
