@@ -125,55 +125,57 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
     throw outcome.error;
   };
 
-  const startOnce = (input: CloudSessionStartInput, activeRuntime: SandboxRuntime) =>
-    Effect.gen(function* () {
-      // Counted inside the start lock, so two starts cannot both pass the cap.
-      const recorded = yield* Effect.tryPromise({
-        try: () => activeRuntime.lifecycle.list(),
-        catch: (cause): StartFailure => ({ errorName: errorNameOf(cause) }),
-      });
-      const running = recorded.filter((record) => record.state === "running").length;
-      if (running >= cap) {
-        return { kind: "capReached", cap, running } satisfies CloudSessionStartResult;
-      }
-      const result = yield* Effect.tryPromise({
-        try: () =>
-          (options.startImpl ?? startCloudSession)(
-            {
-              provider: activeRuntime.provider,
-              registry: activeRuntime.registry,
-              journal: activeRuntime.journal,
-              lifecycle: activeRuntime.lifecycle,
-              gateway: {
-                add: (id, box) => void boxes.set(id, box),
-                remove: (id) => void boxes.delete(id),
-              },
-              sessionSecrets,
-              resolveKeyParts: unresolvableKeyParts,
-              serverCommand: serverCommand === "" ? undefined : serverCommand,
-            },
-            {
-              repo: input.repo,
-              branch: input.branch,
-              harness: input.harness,
-              ...(input.repoVisibility ? { repoVisibility: input.repoVisibility } : {}),
-            },
-          ),
-        // The error name only: a message can echo command output.
-        catch: (cause): StartFailure => ({ errorName: errorNameOf(cause) }),
-      });
-      if (result.kind !== "started") return result;
-      const now = yield* Clock.currentTimeMillis;
-      const runningNow = running + 1;
-      if (
-        runningNow >= warnAt &&
-        (lastWarnAt === undefined || now - lastWarnAt >= WARN_INTERVAL_MS)
-      ) {
-        lastWarnAt = now;
-        return { ...result, costWarning: { running: runningNow } };
-      }
-      return result;
+  const startOnce = Effect.fn("CloudSessions.startOnce")(function* (
+    input: CloudSessionStartInput,
+    activeRuntime: SandboxRuntime,
+  ) {
+    // Counted inside the start lock, so two starts cannot both pass the cap.
+    const recorded = yield* Effect.tryPromise({
+      try: () => activeRuntime.lifecycle.list(),
+      catch: (cause): StartFailure => ({ errorName: errorNameOf(cause) }),
     });
+    const running = recorded.filter((record) => record.state === "running").length;
+    if (running >= cap) {
+      return { kind: "capReached", cap, running } satisfies CloudSessionStartResult;
+    }
+    const result = yield* Effect.tryPromise({
+      try: () =>
+        (options.startImpl ?? startCloudSession)(
+          {
+            provider: activeRuntime.provider,
+            registry: activeRuntime.registry,
+            journal: activeRuntime.journal,
+            lifecycle: activeRuntime.lifecycle,
+            gateway: {
+              add: (id, box) => void boxes.set(id, box),
+              remove: (id) => void boxes.delete(id),
+            },
+            sessionSecrets,
+            resolveKeyParts: unresolvableKeyParts,
+            serverCommand: serverCommand === "" ? undefined : serverCommand,
+          },
+          {
+            repo: input.repo,
+            branch: input.branch,
+            harness: input.harness,
+            ...(input.repoVisibility ? { repoVisibility: input.repoVisibility } : {}),
+          },
+        ),
+      // The error name only: a message can echo command output.
+      catch: (cause): StartFailure => ({ errorName: errorNameOf(cause) }),
+    });
+    if (result.kind !== "started") return result;
+    const now = yield* Clock.currentTimeMillis;
+    const runningNow = running + 1;
+    if (
+      runningNow >= warnAt &&
+      (lastWarnAt === undefined || now - lastWarnAt >= WARN_INTERVAL_MS)
+    ) {
+      lastWarnAt = now;
+      return { ...result, costWarning: { running: runningNow } };
+    }
+    return result;
+  });
 
   // One start at a time: the cap check and the Box creation are one step.
   const startLock = Semaphore.makeUnsafe(1);

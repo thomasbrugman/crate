@@ -171,7 +171,7 @@ it.effect("two starts at the same time cannot both pass the cap", () => {
 
 it.effect("warns at the warning level, at most once an hour", () => {
   const fake = makeFakeStart();
-  const warned = (result: { kind: string; costWarning?: { running: number } }) =>
+  const warned = (result: { kind: string; costWarning?: { running: number } | undefined }) =>
     result.kind === "started" ? result.costWarning : "not started";
   return withBoxes({ startImpl: fake.impl, cap: 9, warnAt: 2 }, ({ service }) =>
     Effect.gen(function* () {
