@@ -37,9 +37,16 @@ A Box needs a crate server build before a session can run. Options:
 
 Recommended: option 1. PR 1 takes the server command as configuration, so nothing here depends on the choice. Until a command is configured the start answers `notConfigured`. The install step for option 1 is not part of T25a. It must be proven on a real Box, so it belongs with the smoke test and is raised with the owner before that test.
 
-## Not in PR 1
+## What PR 2 adds (RPC and service, still no gateway mount)
 
-RPC and permissions, mounting the gateway, the credential header in the Box server, resolving key parts from the branch head, removing a gateway entry when a Box is stopped (T26), the running-Boxes cap (T26), and any web change.
+- Contract `cloudSessions.start` (`packages/contracts/src/cloudSessions.ts`): input repo, branch, harness, optional repo visibility. Result is one of `started`, `harnessUnavailable`, `missingKey`, `noSnapshot`, `notConfigured` (`box-key` or `server-command`). A real failure is `CloudSessionError` with a fixed message (`invalid-request` or `start-failed`); the detail goes to the host log as an error name only. Scope: settings-write, the same grant as the keys screen, because starting a Box spends the saved keys and the Box account.
+- `CloudSessions` service (`sandbox/CloudSessions.ts`) in the server layer. It builds the sandbox runtime from the same environment as the start-up cleanup (`UPSTASH_BOX_API_KEY`), reads the Box-server command from `CRATE_BOX_SERVER_COMMAND`, and keeps the in-memory registry of started Boxes that the gateway will resolve (`resolveBox`). Without the Box key it answers `notConfigured` and touches no network.
+- The credential store's `missing` failure is unwrapped into a plain rejection before it reaches the start module, so a missing key is an answer, not an error. Tested against the real store.
+- Key parts: nothing creates snapshots yet (the setup button is T25c), so the registry is empty and the start answers `noSnapshot` before key parts are needed. T25c records what the key parts need next to each snapshot. Until then the resolver rejects, which would surface as `start-failed`, for a registry entry this build cannot use.
+
+## Not in PR 2
+
+Mounting the gateway (next PR), the credential header in the Box server (after that), resolving key parts from the branch head (T25c), removing a gateway entry when a Box is stopped (T26), the running-Boxes cap (T26), and any web change.
 
 ## Tests (PR 1)
 
