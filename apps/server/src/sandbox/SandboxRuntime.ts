@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
+import { checkpointBoxWorkingTree } from "./BoxCheckpoint.ts";
 import { BoxLifecycle, type BoxLifecycleOptions, type BoxRecord } from "./BoxLifecycle.ts";
 import { sweepSnapshots } from "./EnvironmentSetup.ts";
 import { makeUpstashProvider, type CrateSandboxProvider } from "./SandboxProvider.ts";
@@ -127,6 +128,11 @@ export interface SandboxRuntimeOptions {
   readonly provider?: CrateSandboxProvider;
   /** Is a turn or terminal running in the session Box? Idle destroy stays off without one. */
   readonly isBusy?: BoxLifecycleOptions["isBusy"];
+  /**
+   * T26g: checkpoint before a sweep destroy. Default: commit and push the working tree
+   * (BoxCheckpoint). The stop button never checkpoints (BoxLifecycle.stop skips the hook).
+   */
+  readonly beforeDestroy?: BoxLifecycleOptions["beforeDestroy"];
 }
 
 export function isSandboxConfigured(env: SandboxRuntimeOptions["env"]): boolean {
@@ -162,6 +168,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
     ...(idleMinutes !== undefined && options.isBusy ? { idleStopMs: idleMinutes * 60_000 } : {}),
     ...(maxHours !== undefined ? { maxAgeMs: maxHours * 3_600_000 } : {}),
     ...(options.isBusy ? { isBusy: options.isBusy } : {}),
+    beforeDestroy: options.beforeDestroy ?? checkpointBoxWorkingTree,
   });
 
   const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
