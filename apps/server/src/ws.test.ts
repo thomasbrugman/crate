@@ -932,7 +932,10 @@ const layerUnusedConfigRpcServicesExceptCredentials = Layer.mergeAll(
 const layerUnusedConfigRpcServices = Layer.mergeAll(
   layerUnusedConfigRpcServicesExceptCredentials,
   Layer.mock(CredentialStore.CredentialStore)({}),
-  Layer.mock(CloudSessions.CloudSessions)({ resolveBox: () => undefined }),
+  Layer.mock(CloudSessions.CloudSessions)({
+    resolveBox: () => undefined,
+    dropGatewayEntry: () => undefined,
+  }),
 );
 
 const layerConfigSources = Layer.mergeAll(
@@ -3245,7 +3248,10 @@ const makeCloudCredentialClient = Effect.fn("test.makeCloudCredentialClient")(fu
     Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
     Layer.mock(ServerEnvironment.ServerEnvironment)({}),
     Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
-    Layer.mock(CloudSessions.CloudSessions)({ resolveBox: () => undefined }),
+    Layer.mock(CloudSessions.CloudSessions)({
+      resolveBox: () => undefined,
+      dropGatewayEntry: () => undefined,
+    }),
     Layer.succeedContext(storeContext),
   );
   return yield* RpcTest.makeClient(cloudCredentialRpcs).pipe(

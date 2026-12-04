@@ -46,6 +46,7 @@ import { ServerActivation } from "./serverActivation.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
+import * as CloudSessions from "./sandbox/CloudSessions.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 
 it.effect.each([
@@ -70,6 +71,11 @@ it.effect.each([
     };
     const imports = { importedThreadCount: 0, importedMessageCount: 0 };
     const dependencies = Layer.mergeAll(
+      // Not exercised: the sandbox cleanup returns early without a Box key.
+      Layer.mock(CloudSessions.CloudSessions)({
+        resolveBox: () => undefined,
+        dropGatewayEntry: () => undefined,
+      }),
       NodeCrypto.layer,
       Path.layer,
       Layer.mock(ServerConfig.ServerConfig)({
