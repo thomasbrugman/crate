@@ -36,6 +36,29 @@ export interface EnvironmentOption {
   machine: EnvironmentMachineKind;
 }
 
+/**
+ * T25b (docs/crate/design/T25b-web-cloud-box.md, point 2): the "Cloud box" item shows only when
+ * the current machine is connected and the project is a GitHub repo on a branch the Box can use.
+ */
+export function cloudBoxEnvironmentItemVisible(input: {
+  readonly connected: boolean;
+  readonly provider: string | null | undefined;
+  readonly owner: string | null | undefined;
+  readonly name: string | null | undefined;
+  readonly branch: string | null | undefined;
+}): boolean {
+  return (
+    input.connected &&
+    input.provider === "github" &&
+    typeof input.owner === "string" &&
+    input.owner.length > 0 &&
+    typeof input.name === "string" &&
+    input.name.length > 0 &&
+    typeof input.branch === "string" &&
+    input.branch.length > 0
+  );
+}
+
 /** "Add to another machine" stays muted until hovered: easy to find, quieter than the machines. */
 export const ADD_TO_MACHINE_LABEL_CLASS =
   "flex min-w-0 items-center gap-1.5 opacity-55 in-data-highlighted:opacity-100 in-data-popup-open:opacity-100";

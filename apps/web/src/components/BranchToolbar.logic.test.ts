@@ -8,6 +8,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import { dedupeRemoteBranchesWithLocalMatches } from "@t3tools/shared/git";
 import {
+  cloudBoxEnvironmentItemVisible,
   deriveLocalBranchNameFromRemoteRef,
   isWorktreeChangeBlocked,
   resolveBranchSelectionTarget,
@@ -473,5 +474,35 @@ describe("resolveConfirmedSelectedRef", () => {
     expect(resolveConfirmedSelectedRef(listed, refs === null ? null : { refs }).worktreePath).toBe(
       expected,
     );
+  });
+});
+
+describe("cloudBoxEnvironmentItemVisible", () => {
+  const githubRepo = {
+    connected: true,
+    provider: "github",
+    owner: "thomasbrugman",
+    name: "crate",
+    branch: "main",
+  };
+
+  it("shows for a connected machine and a GitHub project on a branch", () => {
+    expect(cloudBoxEnvironmentItemVisible(githubRepo)).toBe(true);
+  });
+
+  it("hides when the machine is not connected", () => {
+    expect(cloudBoxEnvironmentItemVisible({ ...githubRepo, connected: false })).toBe(false);
+  });
+
+  it("hides without a GitHub repo", () => {
+    expect(cloudBoxEnvironmentItemVisible({ ...githubRepo, provider: "gitlab" })).toBe(false);
+    expect(cloudBoxEnvironmentItemVisible({ ...githubRepo, provider: null })).toBe(false);
+    expect(cloudBoxEnvironmentItemVisible({ ...githubRepo, owner: undefined })).toBe(false);
+    expect(cloudBoxEnvironmentItemVisible({ ...githubRepo, name: "" })).toBe(false);
+  });
+
+  it("hides without a branch", () => {
+    expect(cloudBoxEnvironmentItemVisible({ ...githubRepo, branch: null })).toBe(false);
+    expect(cloudBoxEnvironmentItemVisible({ ...githubRepo, branch: "" })).toBe(false);
   });
 });

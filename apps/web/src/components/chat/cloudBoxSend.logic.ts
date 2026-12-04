@@ -1,4 +1,5 @@
 import { CloudSessionError, type CloudSessionStartResult } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
 import { m, type MessageResolver } from "../../i18n/messages";
 
@@ -48,10 +49,9 @@ export function cloudBoxStartOutcome(
     case "missingKey":
       return {
         kind: "blocked",
-        title: resolve(
-          msg("Add your {provider} API key in Settings"),
-          { provider: providerLabel(result.provider) },
-        ),
+        title: resolve(msg("Add your {provider} API key in Settings"), {
+          provider: providerLabel(result.provider),
+        }),
         description: resolve(msg("A cloud box needs the key to start its provider.")),
         action: "cloud-settings",
       };
@@ -72,10 +72,10 @@ export function cloudBoxStartOutcome(
     case "capReached":
       return {
         kind: "blocked",
-        title: resolve(
-          msg("{running} of {cap} cloud boxes are running"),
-          { running: result.running, cap: result.cap },
-        ),
+        title: resolve(msg("{running} of {cap} cloud boxes are running"), {
+          running: result.running,
+          cap: result.cap,
+        }),
         description: resolve(msg("Stop one in Settings, Cloud box.")),
         action: "cloud-settings",
       };
@@ -93,14 +93,13 @@ export function cloudBoxStartOutcome(
 }
 
 /** The one-time toast for a start that brought the running count to the warning level. */
-export function cloudBoxCostWarningToast(
-  running: number,
-  resolve: MessageResolver = m,
-): string {
+export function cloudBoxCostWarningToast(running: number, resolve: MessageResolver = m): string {
   return resolve(msg("{running} boxes running, keep an eye on costs"), { running });
 }
 
+const isCloudSessionError = Schema.is(CloudSessionError);
+
 /** A thrown CloudSessionError shows the contract's fixed message; anything else is not shown. */
 export function cloudBoxThrownMessage(error: unknown): string | null {
-  return error instanceof CloudSessionError ? error.message : null;
+  return isCloudSessionError(error) ? error.message : null;
 }
