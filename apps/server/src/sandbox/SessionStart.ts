@@ -29,6 +29,12 @@ import type { CrateBox, CrateSandboxProvider } from "./SandboxProvider.ts";
 import type { SnapshotJournal } from "./SnapshotJournal.ts";
 import type { SnapshotKeyParts, SnapshotRegistry } from "./SnapshotRegistry.ts";
 
+/**
+ * T25: the per-Box credential the host gateway presents to the Box's own crate server (design/T25-cloud-thread.md).
+ * Random per session, handed over as an SDK secret like the provider key, never snapshotted.
+ */
+export const BOX_CREDENTIAL_ENV = "CRATE_BOX_CREDENTIAL";
+
 const HELPER_PATH = "/tmp/crate-git-credential.sh";
 const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 const SHA_40 = /^[0-9a-f]{40}$/;
@@ -41,6 +47,7 @@ const LOCKFILE_NAME =
 const ALLOWED_SECRET_NAMES: ReadonlySet<string> = new Set([
   ...Object.values(PROVIDER_ENV),
   REPO_TOKEN_ENV,
+  BOX_CREDENTIAL_ENV,
 ]);
 
 /** Single-quote a value for sh. Inputs are allowlisted first; this is the second wall. */
@@ -112,6 +119,8 @@ export interface SessionStartTimings {
 }
 
 export interface SessionStartResult {
+  /** The session Box, so the caller can record its id (BoxLifecycle.register). */
+  readonly box: CrateBox;
   readonly environment: BoxEnvironment;
   readonly snapshotId: string;
   /** True when buildSnapshot ran (no entry, dead snapshot, or failed restore). */
@@ -217,7 +226,9 @@ function assertSafeSessionInput(input: SessionStartInput): void {
   }
   for (const name of Object.keys(input.secrets)) {
     if (!ENV_NAME.test(name) || !ALLOWED_SECRET_NAMES.has(name)) {
-      throw new Error("session secrets may only hold a provider key and the repo token");
+      throw new Error(
+        "session secrets may only hold a provider key, the repo token and the Box credential",
+      );
     }
   }
 }
@@ -394,6 +405,7 @@ export async function startSession(input: SessionStartInput): Promise<SessionSta
       },
     };
     return {
+      box,
       environment,
       snapshotId,
       builtSnapshot,
