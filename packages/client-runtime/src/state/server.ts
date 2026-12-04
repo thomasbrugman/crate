@@ -2067,6 +2067,30 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:check-secret-source",
       tag: WS_METHODS.serverCheckSecretSource,
     }),
+    cloudCredentialsSummary: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-credentials:summary",
+      tag: WS_METHODS.cloudCredentialsSummary,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId }) => environmentId,
+      },
+    }),
+    cloudCredentialsSetProviderKey: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-credentials:set-provider-key",
+      tag: WS_METHODS.cloudCredentialsSetProviderKey,
+    }),
+    cloudCredentialsRemoveProviderKey: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-credentials:remove-provider-key",
+      tag: WS_METHODS.cloudCredentialsRemoveProviderKey,
+    }),
+    cloudCredentialsSaveToken: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-credentials:save-token",
+      tag: WS_METHODS.cloudCredentialsSaveToken,
+    }),
+    cloudCredentialsRemoveToken: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-credentials:remove-token",
+      tag: WS_METHODS.cloudCredentialsRemoveToken,
+    }),
     listTextGeneratorModels: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:list-text-generator-models",
       tag: WS_METHODS.serverListTextGeneratorModels,
