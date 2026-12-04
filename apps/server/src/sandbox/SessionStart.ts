@@ -205,14 +205,16 @@ async function checkedOutSetupScripts(box: CrateBox, workdir: string): Promise<s
   }
 }
 
+/** A plain git branch name, safe to put in a single-quoted shell word. */
+export const isSafeBranchName = (branch: string): boolean =>
+  BRANCH_NAME.test(branch) &&
+  !branch.includes("..") &&
+  !branch.includes("//") &&
+  !branch.endsWith(".lock");
+
 /** Validate everything that reaches a shell before any Box exists. Never echo the value. */
 function assertSafeSessionInput(input: SessionStartInput): void {
-  if (
-    !BRANCH_NAME.test(input.branch) ||
-    input.branch.includes("..") ||
-    input.branch.includes("//") ||
-    input.branch.endsWith(".lock")
-  ) {
+  if (!isSafeBranchName(input.branch)) {
     throw new Error("branch must be a plain git branch name");
   }
   if (input.branch !== input.keyParts.branch) {

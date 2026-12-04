@@ -115,3 +115,21 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
     stopBox: (sessionId) => lifecycle.stop(sessionId),
   };
 }
+
+const shared = new Map<string, SandboxRuntime>();
+
+/**
+ * The one runtime for a state directory. The start-up cleanup and the cloud session service both
+ * call this, so they share one BoxLifecycle, SnapshotRegistry and SnapshotJournal and their
+ * in-process locks cover every write to the same files. A start-up reconcile therefore cannot
+ * overwrite a record `cloudSessions.start` just wrote. Without a Box key nothing is cached.
+ */
+export function sharedSandboxRuntime(
+  options: Pick<SandboxRuntimeOptions, "stateDir" | "env">,
+): SandboxRuntime | undefined {
+  const existing = shared.get(options.stateDir);
+  if (existing) return existing;
+  const created = createSandboxRuntime(options);
+  if (created) shared.set(options.stateDir, created);
+  return created;
+}

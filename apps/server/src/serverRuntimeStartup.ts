@@ -31,7 +31,7 @@ import * as Schema from "effect/Schema";
 
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
-import { createSandboxRuntime } from "./sandbox/SandboxRuntime.ts";
+import { sharedSandboxRuntime } from "./sandbox/SandboxRuntime.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import { flushCompileCache } from "./compileCache.ts";
 import * as Keybindings from "./keybindings.ts";
@@ -467,7 +467,7 @@ const sandboxCleanupAtStart = Effect.fn("serverRuntimeStartup.sandboxCleanup")(f
       Config.withDefault(""),
     ),
   });
-  const runtime = createSandboxRuntime({ stateDir, env });
+  const runtime = sharedSandboxRuntime({ stateDir, env });
   if (!runtime) return;
   // startup() reports its own failures in the result and never rejects.
   const report = yield* Effect.promise(() => runtime.startup());

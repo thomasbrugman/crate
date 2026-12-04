@@ -58,6 +58,11 @@ import {
   CloudSetProviderKeyInput,
 } from "./cloudCredentials.ts";
 import {
+  CloudSessionError,
+  CloudSessionStartInput,
+  CloudSessionStartResult,
+} from "./cloudSessions.ts";
+import {
   ProviderAuthCancelInput,
   ProviderAuthCompleteInput,
   ProviderAuthState,
@@ -632,6 +637,7 @@ export const WS_METHODS = {
   cloudCredentialsRemoveProviderKey: "cloudCredentials.removeProviderKey",
   cloudCredentialsSaveToken: "cloudCredentials.saveToken",
   cloudCredentialsRemoveToken: "cloudCredentials.removeToken",
+  cloudSessionsStart: "cloudSessions.start",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
   serverUninstallAcpRegistryManagedBinary: "server.uninstallAcpRegistryManagedBinary",
@@ -1104,6 +1110,12 @@ const WsCloudCredentialsSaveTokenRpc = Rpc.make(WS_METHODS.cloudCredentialsSaveT
 const WsCloudCredentialsRemoveTokenRpc = Rpc.make(WS_METHODS.cloudCredentialsRemoveToken, {
   payload: CloudRemoveTokenInput,
   error: Schema.Union([CloudCredentialError, EnvironmentAuthorizationError]),
+});
+
+const WsCloudSessionsStartRpc = Rpc.make(WS_METHODS.cloudSessionsStart, {
+  payload: CloudSessionStartInput,
+  success: CloudSessionStartResult,
+  error: Schema.Union([CloudSessionError, EnvironmentAuthorizationError]),
 });
 
 const WsServerSearchAcpRegistryRpc = Rpc.make(WS_METHODS.serverSearchAcpRegistry, {
@@ -2604,6 +2616,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsCloudCredentialsRemoveProviderKeyRpc,
   WsCloudCredentialsSaveTokenRpc,
   WsCloudCredentialsRemoveTokenRpc,
+  WsCloudSessionsStartRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,
   WsServerUninstallAcpRegistryManagedBinaryRpc,

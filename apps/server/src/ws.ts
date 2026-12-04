@@ -193,6 +193,7 @@ import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
+import * as CloudSessions from "./sandbox/CloudSessions.ts";
 import * as CredentialStore from "./sandbox/CredentialStore.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
@@ -763,9 +764,12 @@ type SplitWsRpc = Extract<
 const isSplitWsRpc = (rpc: ServerWsRpc): rpc is SplitWsRpc =>
   SPLIT_WS_RPC_PREFIXES.some((prefix) => rpc._tag.startsWith(`${prefix}.`));
 // The cloud credential methods are a third small group so neither of the two above grows.
-type CloudWsRpc = Extract<ServerWsRpc, { readonly _tag: `cloudCredentials.${string}` }>;
+type CloudWsRpc = Extract<
+  ServerWsRpc,
+  { readonly _tag: `cloudCredentials.${string}` | `cloudSessions.${string}` }
+>;
 const isCloudWsRpc = (rpc: ServerWsRpc): rpc is CloudWsRpc =>
-  rpc._tag.startsWith("cloudCredentials.");
+  rpc._tag.startsWith("cloudCredentials.") || rpc._tag.startsWith("cloudSessions.");
 type OtherWsRpc = Exclude<ServerWsRpc, SplitWsRpc | CloudWsRpc>;
 const isOtherWsRpc = (rpc: ServerWsRpc): rpc is OtherWsRpc =>
   !isSplitWsRpc(rpc) && !isCloudWsRpc(rpc);
@@ -1639,6 +1643,7 @@ export const layerWsRpc = (
       const sourceControlDiscovery = yield* SourceControlDiscovery.SourceControlDiscovery;
       const secretCheck = yield* SecretCheck.SecretCheck;
       const cloudCredentials = yield* CredentialStore.CredentialStore;
+      const cloudSessions = yield* CloudSessions.CloudSessions;
       const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
       const textGenerators = yield* TextGenerators.TextGenerators;
       const sourceControlRepositories =
@@ -2915,6 +2920,7 @@ export const layerWsRpc = (
             ),
         [WS_METHODS.cloudCredentialsRemoveToken]: (input) =>
           cloudCredentials.removeToken(input.id).pipe(Effect.mapError(toCloudCredentialError)),
+        [WS_METHODS.cloudSessionsStart]: (input) => cloudSessions.start(input),
         [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
           TraceDiagnostics.readTraceDiagnostics({
             traceFilePath: config.serverTracePath,
