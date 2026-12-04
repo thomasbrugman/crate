@@ -58,9 +58,12 @@ import {
   CloudSetProviderKeyInput,
 } from "./cloudCredentials.ts";
 import {
+  CloudBoxList,
   CloudSessionError,
   CloudSessionStartInput,
   CloudSessionStartResult,
+  CloudSessionStopInput,
+  CloudSessionStopResult,
 } from "./cloudSessions.ts";
 import {
   ProviderAuthCancelInput,
@@ -638,6 +641,8 @@ export const WS_METHODS = {
   cloudCredentialsSaveToken: "cloudCredentials.saveToken",
   cloudCredentialsRemoveToken: "cloudCredentials.removeToken",
   cloudSessionsStart: "cloudSessions.start",
+  cloudSessionsList: "cloudSessions.list",
+  cloudSessionsStop: "cloudSessions.stop",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
   serverUninstallAcpRegistryManagedBinary: "server.uninstallAcpRegistryManagedBinary",
@@ -1115,6 +1120,18 @@ const WsCloudCredentialsRemoveTokenRpc = Rpc.make(WS_METHODS.cloudCredentialsRem
 const WsCloudSessionsStartRpc = Rpc.make(WS_METHODS.cloudSessionsStart, {
   payload: CloudSessionStartInput,
   success: CloudSessionStartResult,
+  error: Schema.Union([CloudSessionError, EnvironmentAuthorizationError]),
+});
+
+const WsCloudSessionsListRpc = Rpc.make(WS_METHODS.cloudSessionsList, {
+  payload: Schema.Struct({}),
+  success: CloudBoxList,
+  error: Schema.Union([CloudSessionError, EnvironmentAuthorizationError]),
+});
+
+const WsCloudSessionsStopRpc = Rpc.make(WS_METHODS.cloudSessionsStop, {
+  payload: CloudSessionStopInput,
+  success: CloudSessionStopResult,
   error: Schema.Union([CloudSessionError, EnvironmentAuthorizationError]),
 });
 
@@ -2617,6 +2634,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsCloudCredentialsSaveTokenRpc,
   WsCloudCredentialsRemoveTokenRpc,
   WsCloudSessionsStartRpc,
+  WsCloudSessionsListRpc,
+  WsCloudSessionsStopRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,
   WsServerUninstallAcpRegistryManagedBinaryRpc,

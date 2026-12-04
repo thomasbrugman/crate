@@ -99,6 +99,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.cloudCredentialsSaveToken]: "server",
   [WS_METHODS.cloudCredentialsRemoveToken]: "server",
   [WS_METHODS.cloudSessionsStart]: "server",
+  [WS_METHODS.cloudSessionsList]: "server",
+  [WS_METHODS.cloudSessionsStop]: "server",
   [WS_METHODS.serverGetTraceDiagnostics]: "server",
   [WS_METHODS.serverGetProcessDiagnostics]: "server",
   [WS_METHODS.serverGetHostResources]: "server",
