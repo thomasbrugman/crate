@@ -92,6 +92,7 @@ import { BUILT_IN_SOURCE_CONTROL_DRIVER_LIST } from "./sourceControl/sourceContr
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as CloudSessions from "./sandbox/CloudSessions.ts";
+import * as BoxGatewayMount from "./sandbox/BoxGatewayMount.ts";
 import * as CredentialStore from "./sandbox/CredentialStore.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
@@ -396,7 +397,9 @@ const layerHttpServer = Layer.unwrap(
     return NodeHttpServer.layer(
       () => {
         const server = rejectRequestsUntilServing(
-          keepIdleConnections(guardHttpResponseWriteErrors(NodeHttp.createServer())),
+          keepIdleConnections(
+            guardHttpResponseWriteErrors(BoxGatewayMount.routeBoxGateway(NodeHttp.createServer())),
+          ),
           () => Ref.getUnsafe(migrationProgress.current),
         );
         if (config.privateNetworkOnly) {
@@ -932,6 +935,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     speechStreamRouteLayer,
+    BoxGatewayMount.layer,
   ),
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
