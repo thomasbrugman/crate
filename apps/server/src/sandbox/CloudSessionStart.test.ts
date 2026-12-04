@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, describe, expect, it, vi } from "vite-plus/test";
 
 import type { GatewayBox } from "./BoxGateway.ts";
 import { BoxLifecycle } from "./BoxLifecycle.ts";
@@ -253,5 +253,68 @@ describe("startCloudSession", () => {
     expect(state.destroyed).toBeGreaterThanOrEqual(1);
     expect(gateway.size).toBe(0);
     expect(await lifecycle.list()).toEqual([]);
+  });
+
+  it("destroys the Box and leaves no record when registering it fails", async () => {
+    const { deps, state, gateway, lifecycle } = await setup();
+    const failing = Object.create(lifecycle) as BoxLifecycle;
+    failing.register = async () => {
+      throw new Error("disk full");
+    };
+    await expect(startCloudSession({ ...deps, lifecycle: failing }, REQUEST)).rejects.toThrow(
+      "disk full",
+    );
+    expect(state.destroyed).toBe(1);
+    expect(gateway.size).toBe(0);
+    expect(await lifecycle.list()).toEqual([]);
+  });
+
+  it("destroys the Box and removes its record when the gateway entry cannot be added", async () => {
+    const { deps, state, gateway, lifecycle } = await setup();
+    const failing: CloudSessionStartDeps["gateway"] = {
+      add: () => {
+        throw new Error("registry broken");
+      },
+      remove: (id) => void gateway.delete(id),
+    };
+    await expect(startCloudSession({ ...deps, gateway: failing }, REQUEST)).rejects.toThrow(
+      "registry broken",
+    );
+    expect(state.destroyed).toBeGreaterThanOrEqual(1);
+    expect(await lifecycle.list()).toEqual([]);
+    expect(gateway.size).toBe(0);
+  });
+
+  it("warns with the Box id, no secret, when the cleanup itself fails, and still rethrows the original error", async () => {
+    const { deps, lifecycle } = await setup();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const failingLifecycle = Object.create(lifecycle) as BoxLifecycle;
+      failingLifecycle.register = async () => {
+        throw new Error("register failed");
+      };
+      const base = deps.provider;
+      const provider: CrateSandboxProvider = {
+        ...base,
+        fromSnapshot: async (id, options) => {
+          const box = await base.fromSnapshot(id, options);
+          return {
+            ...box,
+            destroy: async () => {
+              throw new Error(`provider said no, key ${KEY}`);
+            },
+          };
+        },
+      };
+      await expect(
+        startCloudSession({ ...deps, provider, lifecycle: failingLifecycle }, REQUEST),
+      ).rejects.toThrow("register failed");
+      const logged = warn.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(logged).toContain("box-1");
+      expect(logged).not.toContain(KEY);
+      expect(logged).not.toContain("provider said no");
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

@@ -20,9 +20,9 @@ Modules exist for each step (SessionStart, SnapshotRegistry, BoxLifecycle, BoxGa
 4. The branch must have a ready snapshot that the provider still holds, else `noSnapshot` (SPEC 7: the UI shows the setup button). A session start never builds a snapshot. If the snapshot disappears during the start, the answer is also `noSnapshot`.
 5. The key parts for the branch head come from the caller (`resolveKeyParts`), with the setup script string when the repo has one, because the registry key is derived from both.
 6. `startSession` creates the Box from the snapshot with the secrets plus a random 256-bit per-Box credential (`CRATE_BOX_CREDENTIAL`, an SDK secret like the provider key), checks out the branch, logs Codex in, starts the crate server.
-7. The Box id is recorded in `BoxLifecycle` under a new session id `cs_<24 hex>`, and the Box is added to the gateway's registry with the header `X-Crate-Box-Credential: <credential>`. If either step fails, the Box is destroyed through the handle just created, so a Box that crate cannot track never keeps running.
+7. The Box id is recorded in `BoxLifecycle` under a new session id `cs_<24 hex>`, and the Box is added to the gateway's registry with the header `X-Crate-Box-Credential: <credential>`. If either step fails, the Box is destroyed through the handle just created, its record and gateway entry are removed, and the original error is rethrown, so a Box that crate cannot track never keeps running. A cleanup step that itself fails is logged with the Box id and an error name only (never a message), so the owner can delete the Box by id.
 
-The result `started` carries the session id and the provider Box id. The Box is reached at `/box/<sessionId>/` (T3 gateway design). The credential never leaves the host process: not in the result, not in logs.
+The result `started` carries the session id and the provider Box id. The Box is reached at `/box/<sessionId>/` (T3 gateway design). The credential never leaves the host process (not in the result, not in logs) except into the Box: it is readable by anything running inside that Box, including the agent and the project's scripts. That is the same trust as the provider key the Box already holds, and it opens only that one Box's crate server through the host gateway.
 
 ## Host to Box authentication (T25a PR 2, not in PR 1)
 
@@ -43,4 +43,4 @@ RPC and permissions, mounting the gateway, the credential header in the Box serv
 
 ## Tests (PR 1)
 
-In-memory provider only: started (secrets, recorded id, gateway entry, preview), Codex key choice, unsupported harness, missing key, other store failures pass through, no snapshot, dead snapshot, no server command, invalid repo, and a Box without an id is destroyed with nothing registered.
+In-memory provider only: started (secrets, recorded id, gateway entry, preview), Codex key choice, unsupported harness, missing key, other store failures pass through, no snapshot, dead snapshot, no server command, invalid repo, a Box without an id is destroyed with nothing registered, a failing register or gateway add leaves no Box, record or entry, and a failing cleanup warns with the Box id only and still rethrows the original error.

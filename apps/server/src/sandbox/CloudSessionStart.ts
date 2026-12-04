@@ -111,6 +111,43 @@ export interface CloudSessionStartDeps {
   readonly newId?: () => string;
 }
 
+const NOT_FOUND = /not[ -]?found|404|does not exist/i;
+const errorName = (cause: unknown): string => (cause instanceof Error ? cause.name : "error");
+
+/**
+ * Undo a failed start: destroy the Box by the handle just created, drop its record and its
+ * gateway entry. A cleanup step that fails is logged with the Box id (so the owner can delete it
+ * by id) and never hides the original failure. Logs carry the Box id and an error name, never
+ * an error message, which could echo command output.
+ */
+async function discardBox(
+  deps: CloudSessionStartDeps,
+  box: CrateBox,
+  sessionId: string,
+  registered: boolean,
+): Promise<void> {
+  const id = box.id ?? "(no id)";
+  deps.gateway.remove(sessionId);
+  try {
+    await box.destroy();
+  } catch (cause) {
+    if (!(cause instanceof Error && NOT_FOUND.test(cause.message))) {
+      console.warn(
+        `crate: could not destroy cloud box ${id} after a failed start (${errorName(cause)}); delete it by this id`,
+      );
+    }
+  }
+  if (registered) {
+    try {
+      await deps.lifecycle.stop(sessionId);
+    } catch (cause) {
+      console.warn(
+        `crate: could not remove the record for cloud box ${id} after a failed start (${errorName(cause)})`,
+      );
+    }
+  }
+}
+
 const isMissingKey = (cause: unknown): boolean =>
   typeof cause === "object" &&
   cause !== null &&
@@ -183,15 +220,16 @@ export async function startCloudSession(
   // From here the Box exists and holds the owner's keys: any failure destroys it.
   const sessionId = `cs_${(deps.newId ?? (() => randomBytes(12).toString("hex")))()}`;
   const box: CrateBox = started.box;
+  let registered = false;
   try {
     await deps.lifecycle.register(sessionId, box, { repo, branch: request.branch });
+    registered = true;
     deps.gateway.add(sessionId, {
       preview: () => box.preview(BOX_SERVER_PORT),
       headers: { [BOX_CREDENTIAL_HEADER]: credential },
     });
   } catch (cause) {
-    deps.gateway.remove(sessionId);
-    await started.environment.stop().catch(() => undefined);
+    await discardBox(deps, box, sessionId, registered);
     throw cause;
   }
   return {
