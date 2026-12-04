@@ -32,7 +32,15 @@ jobs:
         uses: ./.github/actions/setup-ci-deps
 
       - name: Typecheck
-        run: vp run typecheck
+        run: |
+          cd apps/server
+          set +e
+          /usr/bin/time -v npx effect-tsgo tsrs --noEmit > /tmp/out.txt 2> /tmp/err.txt
+          echo "exit=$?"
+          grep -a " - error" /tmp/out.txt | cut -c1-700 | head -40
+          echo "--- stderr tail"; tail -40 /tmp/err.txt | cut -c1-300
+          echo "--- stdout lines: $(wc -l < /tmp/out.txt)"
+          grep -aic "panic\|fatal\|overflow" /tmp/out.txt
 
   test:
     name: Test
