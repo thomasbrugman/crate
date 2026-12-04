@@ -255,6 +255,7 @@ export async function startCloudSession(
   return {
     kind: "started",
     sessionId,
+    workdir: keyParts.workdir,
     // register() throws for a Box without an id, so this is always set here.
     boxId: box.id ?? "",
     startedAt: (deps.now ?? Date.now)(),

@@ -168,6 +168,7 @@ describe("startCloudSession", () => {
       sessionId: "cs_abc123",
       boxId: "box-1",
       startedAt: 1_000,
+      workdir: "/workspace/repo",
     });
     expect(asked).toEqual([{ provider: "anthropic", repo: "acme/app" }]);
     const secrets = state.created[0] ?? {};

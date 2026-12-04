@@ -24,6 +24,8 @@ export const CloudSessionStartResult = Schema.Union([
     sessionId: Schema.String,
     boxId: Schema.String,
     startedAt: Schema.Number,
+    /** Absolute path of the branch checkout in the Box, so the client can open it as the project. */
+    workdir: Schema.String,
     /** Set when this start brought the running count to the warning level and no warning went out in the last hour. */
     costWarning: Schema.optional(Schema.Struct({ running: Schema.Number })),
   }),
