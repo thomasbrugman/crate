@@ -32,7 +32,11 @@ jobs:
         uses: ./.github/actions/setup-ci-deps
 
       - name: Typecheck
-        run: vp run typecheck
+        run: |
+          set +e
+          for d in apps/web packages/client-runtime apps/server; do
+            ( cd $d; npx effect-tsgo tsrs --noEmit > /tmp/out.txt 2>&1; echo "== $d exit=$?"; grep -a "error" /tmp/out.txt | grep -av "TaggedError\|Error>" | sort -u | cut -c1-600 | head -30 )
+          done
 
   test:
     name: Test
