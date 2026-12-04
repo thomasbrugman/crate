@@ -27,6 +27,7 @@ import {
 } from "@t3tools/contracts";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -43,6 +44,11 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerConfig from "../config.ts";
 import * as EnvironmentAuthPolicy from "./EnvironmentAuthPolicy.ts";
+import {
+  BOX_CREDENTIAL_ENV,
+  BOX_CREDENTIAL_HEADER,
+  resolveBoxCredentialAuth,
+} from "./BoxCredentialAuth.ts";
 import * as PairingGrantStore from "./PairingGrantStore.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as SessionStore from "./SessionStore.ts";
@@ -829,6 +835,9 @@ export const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
   const devAuth = resolveReusableDevAuth(config);
+  const boxAuth = resolveBoxCredentialAuth(
+    yield* Config.String(BOX_CREDENTIAL_ENV).pipe(Config.withDefault("")),
+  );
 
   const authenticateToken = (
     token: string,
@@ -884,6 +893,17 @@ export const make = Effect.gen(function* () {
   const authenticateRequest = (
     request: HttpServerRequest.HttpServerRequest,
   ): Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError> => {
+    // The host gateway's owner credential. Only a session Box sets CRATE_BOX_CREDENTIAL, and a
+    // value that does not match falls through to the normal checks below.
+    const boxHeader = request.headers[BOX_CREDENTIAL_HEADER];
+    if (boxAuth && typeof boxHeader === "string" && boxAuth.matches(boxHeader)) {
+      return Effect.succeed({
+        sessionId: boxAuth.sessionId,
+        subject: "crate-box-credential",
+        method: "bearer-access-token",
+        scopes: AuthAdministrativeClientScopes,
+      });
+    }
     const dpopToken = parseDpopToken(request);
     const credential = resolveRequestCredential(request);
     if (!credential?.token) {

@@ -51,3 +51,13 @@ Mounting the gateway (next PR), the credential header in the Box server (after t
 ## Tests (PR 1)
 
 In-memory provider only: started (secrets, recorded id, gateway entry, preview), Codex key choice, unsupported harness, missing key, other store failures pass through, no snapshot, dead snapshot, no server command, invalid repo, a Box without an id is destroyed with nothing registered, a failing register or gateway add leaves no Box, record or entry, and a failing cleanup warns with the Box id only and still rethrows the original error.
+
+## What PR 4 adds (Box-server credential header)
+
+- `auth/BoxCredentialAuth.ts`. When `CRATE_BOX_CREDENTIAL` is set in a crate server's environment (only a session Box sets it) and is at least 32 characters, a request carrying `X-Crate-Box-Credential` with the same value is the owner's session (administrative scopes, method `bearer-access-token`). The compare is constant time over SHA-256 digests. A wrong or missing header falls through to the normal checks; with the variable unset or too short, the header does nothing and a normal server is unchanged.
+- `SessionStore` keeps one database session for it (`box-credential-<hash prefix>`, no expiry, label "Host gateway"), as it does for the reusable dev token, so WebSocket tickets and the sessions list work for it. The credential itself is never stored.
+- The gateway already adds the header on HTTP and WebSocket upgrades (T16), so the browser needs no login to the Box.
+
+Tests (`BoxCredentialAuth.test.ts`, real auth layers): off when unset or short, match and mismatch, owner session plus a WebSocket ticket that authenticates, wrong or missing header refused, header ignored when the variable is unset.
+
+With PR 4, T25a is done on the server. The Box image still has no crate server installed; that is T25c.
