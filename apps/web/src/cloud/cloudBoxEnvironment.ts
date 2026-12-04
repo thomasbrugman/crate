@@ -9,7 +9,7 @@ import { FetchHttpClient } from "effect/http";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
 
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
 import {
   EnvironmentRegistry,
   GatewayConnectionRegistration,
@@ -36,20 +36,30 @@ export interface RegisterCloudBoxEnvironmentInput {
   readonly primaryWsBaseUrl: string;
 }
 
-const registerCloudBoxEnvironmentEffect = Effect.fn("web.cloud.registerCloudBoxEnvironment")(
-  function* (input: RegisterCloudBoxEnvironmentInput) {
+type FetchDescriptor = (
+  httpBaseUrl: string,
+) => Effect.Effect<ExecutionEnvironmentDescriptor, CloudBoxEnvironmentError>;
+
+const defaultFetchDescriptor: FetchDescriptor = (httpBaseUrl) =>
+  fetchRemoteEnvironmentDescriptor({ httpBaseUrl }).pipe(
+    Effect.mapError(
+      (cause) =>
+        new CloudBoxEnvironmentError({
+          message: m(msg("The cloud box did not answer.")),
+          cause,
+        }),
+    ),
+    Effect.provide(FetchHttpClient.layer),
+  );
+
+/** Injectable descriptor fetch, so the registration is tested against the registry without HTTP. */
+export const makeRegisterCloudBoxEnvironment = (fetchDescriptor: FetchDescriptor) =>
+  Effect.fn("web.cloud.registerCloudBoxEnvironment")(function* (
+    input: RegisterCloudBoxEnvironmentInput,
+  ) {
     const httpBaseUrl = `${input.primaryHttpBaseUrl}/box/${input.sessionId}`;
     const wsBaseUrl = `${input.primaryWsBaseUrl}/box/${input.sessionId}`;
-    const descriptor = yield* fetchRemoteEnvironmentDescriptor({ httpBaseUrl }).pipe(
-      Effect.provide(FetchHttpClient.layer),
-      Effect.mapError(
-        (cause) =>
-          new CloudBoxEnvironmentError({
-            message: m(msg("The cloud box did not answer.")),
-            cause,
-          }),
-      ),
-    );
+    const descriptor = yield* fetchDescriptor(httpBaseUrl);
     const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
     yield* registry
       .register(
@@ -72,8 +82,9 @@ const registerCloudBoxEnvironmentEffect = Effect.fn("web.cloud.registerCloudBoxE
         ),
       );
     return { environmentId: descriptor.environmentId as EnvironmentId };
-  },
-);
+  });
+
+const registerCloudBoxEnvironmentEffect = makeRegisterCloudBoxEnvironment(defaultFetchDescriptor);
 
 export const registerCloudBoxEnvironment = createRuntimeCommand(connectionAtomRuntime, {
   label: "web:cloud:register-cloud-box-environment",
