@@ -1243,6 +1243,35 @@ describe("composerDraftStore project draft thread mapping", () => {
     });
   });
 
+  it("marks a draft as a cloud-box draft and keeps the mark across context updates", () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+
+    store.setDraftThreadContext(draftId, { cloudBox: true });
+    expect(useComposerDraftStore.getState().getDraftThread(draftId)?.cloudBox).toBe(true);
+
+    store.setDraftThreadContext(draftId, { branch: "feature/cloud" });
+    expect(useComposerDraftStore.getState().getDraftThread(draftId)?.cloudBox).toBe(true);
+  });
+
+  it("clears the cloud-box mark when another target is chosen", () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    store.setDraftThreadContext(draftId, { cloudBox: true });
+
+    store.setDraftThreadContext(draftId, { projectRef: remoteProjectRef });
+    expect(useComposerDraftStore.getState().getDraftThread(draftId)?.cloudBox).toBeUndefined();
+  });
+
+  it("clears the cloud-box mark on an explicit clear", () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    store.setDraftThreadContext(draftId, { cloudBox: true });
+
+    store.setDraftThreadContext(draftId, { cloudBox: false });
+    expect(useComposerDraftStore.getState().getDraftThread(draftId)?.cloudBox).toBeUndefined();
+  });
+
   it("clears stale upload metadata when retargeting a draft to another environment", () => {
     const store = useComposerDraftStore.getState();
     const hydratedFile: ComposerFileAttachment = {

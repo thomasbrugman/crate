@@ -410,6 +410,7 @@ const PersistedDraftThreadState = Schema.Struct({
   logicalProjectKey: Schema.optionalKey(Schema.String),
   environmentSelection: Schema.optionalKey(Schema.Literals(["auto", "manual"])),
   loadBalancedEnvironmentId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  cloudBox: Schema.optionalKey(Schema.Boolean),
   createdAt: Schema.String,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
@@ -511,6 +512,11 @@ export interface DraftSessionState {
   logicalProjectKey: string;
   environmentSelection?: "auto" | "manual";
   loadBalancedEnvironmentId?: EnvironmentId | null;
+  /**
+   * T25b: this draft starts in a cloud Box on first send (docs/crate/design/T25b-web-cloud-box.md).
+   * Choosing another target clears it. The environmentId stays the Host the Box starts from.
+   */
+  cloudBox?: true;
   createdAt: string;
   runtimeMode: RuntimeMode;
   interactionMode: ProviderInteractionMode;
@@ -601,6 +607,7 @@ interface ComposerDraftStoreState {
       environmentSelection?: "auto" | "manual";
       loadBalancedEnvironmentId?: EnvironmentId | null;
       checkoutPullRequest?: DraftCheckoutPullRequest | null;
+      cloudBox?: boolean;
     },
   ) => void;
   setProjectDraftThreadId: (
@@ -619,6 +626,7 @@ interface ComposerDraftStoreState {
       environmentSelection?: "auto" | "manual";
       loadBalancedEnvironmentId?: EnvironmentId | null;
       checkoutPullRequest?: DraftCheckoutPullRequest | null;
+      cloudBox?: boolean;
     },
   ) => void;
   setDraftThreadContext: (
@@ -637,6 +645,8 @@ interface ComposerDraftStoreState {
       loadBalancedEnvironmentId?: EnvironmentId | null;
       checkoutPullRequest?: DraftCheckoutPullRequest | null;
       worktreeRepositories?: ReadonlyArray<string> | null;
+      /** Pass false to clear; a move to another environment or project clears it too. */
+      cloudBox?: boolean;
     },
   ) => void;
   clearProjectDraftThreadId: (projectRef: ScopedProjectRef) => void;
@@ -2031,6 +2041,7 @@ function normalizePersistedDraftThreads(
         candidateDraftThread.environmentSelection === "auto"
           ? { environmentSelection: candidateDraftThread.environmentSelection }
           : {}),
+        ...(candidateDraftThread.cloudBox === true ? { cloudBox: true as const } : {}),
         ...(typeof candidateDraftThread.loadBalancedEnvironmentId === "string" &&
         candidateDraftThread.loadBalancedEnvironmentId.length > 0
           ? { loadBalancedEnvironmentId: candidateDraftThread.loadBalancedEnvironmentId }
@@ -2826,6 +2837,7 @@ function toHydratedDraftThreadState(
             persistedDraftThread.loadBalancedEnvironmentId as EnvironmentId | null,
         }
       : {}),
+    ...(persistedDraftThread.cloudBox ? { cloudBox: true as const } : {}),
     ...(persistedDraftThread.checkoutPullRequest
       ? { checkoutPullRequest: persistedDraftThread.checkoutPullRequest }
       : {}),
@@ -3091,6 +3103,11 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               (options.branch != null || options.worktreePath != null
                 ? "manual"
                 : existing.environmentSelection);
+            const cloudBox =
+              options.cloudBox === true ||
+              (options.cloudBox === undefined && !projectChanged && existing.cloudBox === true)
+                ? true
+                : undefined;
             const checkoutPullRequest = resolveCheckoutPullRequest(
               existing,
               options.checkoutPullRequest,
@@ -3108,6 +3125,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               projectId: nextProjectRef.projectId,
               logicalProjectKey: existing.logicalProjectKey,
               ...(environmentSelection ? { environmentSelection } : {}),
+              ...(cloudBox ? { cloudBox: true as const } : {}),
               loadBalancedEnvironmentId:
                 options.loadBalancedEnvironmentId === undefined
                   ? projectChanged
@@ -3137,6 +3155,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               nextDraftThread.projectId === existing.projectId &&
               nextDraftThread.logicalProjectKey === existing.logicalProjectKey &&
               nextDraftThread.environmentSelection === existing.environmentSelection &&
+              nextDraftThread.cloudBox === existing.cloudBox &&
               nextDraftThread.loadBalancedEnvironmentId === existing.loadBalancedEnvironmentId &&
               nextDraftThread.createdAt === existing.createdAt &&
               nextDraftThread.runtimeMode === existing.runtimeMode &&
