@@ -67,7 +67,7 @@ async function startHost(options: { scopes: ReadonlyArray<string>; boxPort: numb
           }
         : undefined,
   };
-  const scope = Effect.runSync(Scope.make());
+  const scope = Scope.makeUnsafe();
   closers.push(() =>
     Effect.runPromise(Scope.close(scope, { _tag: "Success", value: undefined } as never)),
   );
