@@ -187,6 +187,7 @@ describe("command permissions", () => {
     WS_METHODS.cloudCredentialsRemoveProviderKey,
     WS_METHODS.cloudCredentialsSaveToken,
     WS_METHODS.cloudCredentialsRemoveToken,
+    WS_METHODS.cloudSessionsStart,
     WS_METHODS.cloudSessionsList,
     WS_METHODS.cloudSessionsStop,
     WS_METHODS.cloudSessionsReopen,

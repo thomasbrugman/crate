@@ -1,0 +1,106 @@
+import { CloudSessionError, type CloudSessionStartResult } from "@t3tools/contracts";
+import { msg } from "gt-react";
+import { m, type MessageResolver } from "../../i18n/messages";
+
+/**
+ * T25b (docs/crate/design/T25b-web-cloud-box.md, point 3): what the UI does with a
+ * `cloudSessions.start` answer. Nothing was created unless the answer is `started`, so every
+ * other kind maps to a message and no side effect. Pure, so every kind is unit-tested.
+ */
+export type CloudBoxStartOutcome =
+  | {
+      readonly kind: "started";
+      readonly sessionId: string;
+      readonly boxId: string;
+      readonly costWarning: { readonly running: number } | null;
+    }
+  | {
+      readonly kind: "blocked";
+      readonly title: string;
+      readonly description: string;
+      /** Where the message's action goes, if it has one. */
+      readonly action: "cloud-settings" | "snapshot-setup" | null;
+    };
+
+const providerLabel = (provider: "anthropic" | "openai"): string =>
+  provider === "anthropic" ? "Anthropic" : "OpenAI";
+
+export function cloudBoxStartOutcome(
+  result: CloudSessionStartResult,
+  input: { readonly snapshotSetupAvailable: boolean },
+  resolve: MessageResolver = m,
+): CloudBoxStartOutcome {
+  switch (result.kind) {
+    case "started":
+      return {
+        kind: "started",
+        sessionId: result.sessionId,
+        boxId: result.boxId,
+        costWarning: result.costWarning ?? null,
+      };
+    case "harnessUnavailable":
+      return {
+        kind: "blocked",
+        title: resolve(msg("This provider cannot run in a cloud box yet")),
+        description: resolve(msg("Cloud boxes can run Claude Code and Codex.")),
+        action: null,
+      };
+    case "missingKey":
+      return {
+        kind: "blocked",
+        title: resolve(
+          msg("Add your {provider} API key in Settings"),
+          { provider: providerLabel(result.provider) },
+        ),
+        description: resolve(msg("A cloud box needs the key to start its provider.")),
+        action: "cloud-settings",
+      };
+    case "noSnapshot":
+      return input.snapshotSetupAvailable
+        ? {
+            kind: "blocked",
+            title: resolve(msg("This project has no environment snapshot yet")),
+            description: resolve(msg("Build one to start a cloud box for this project.")),
+            action: "snapshot-setup",
+          }
+        : {
+            kind: "blocked",
+            title: resolve(msg("This project has no environment snapshot yet")),
+            description: resolve(msg("Snapshot setup is not available yet.")),
+            action: null,
+          };
+    case "capReached":
+      return {
+        kind: "blocked",
+        title: resolve(
+          msg("{running} of {cap} cloud boxes are running"),
+          { running: result.running, cap: result.cap },
+        ),
+        description: resolve(msg("Stop one in Settings, Cloud box.")),
+        action: "cloud-settings",
+      };
+    case "notConfigured":
+      return {
+        kind: "blocked",
+        title: resolve(msg("Cloud boxes are not set up on this host")),
+        description:
+          result.reason === "box-key"
+            ? resolve(msg("The Upstash Box API key is missing."))
+            : resolve(msg("No crate server command is configured for the box.")),
+        action: null,
+      };
+  }
+}
+
+/** The one-time toast for a start that brought the running count to the warning level. */
+export function cloudBoxCostWarningToast(
+  running: number,
+  resolve: MessageResolver = m,
+): string {
+  return resolve(msg("{running} boxes running, keep an eye on costs"), { running });
+}
+
+/** A thrown CloudSessionError shows the contract's fixed message; anything else is not shown. */
+export function cloudBoxThrownMessage(error: unknown): string | null {
+  return error instanceof CloudSessionError ? error.message : null;
+}
