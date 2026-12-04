@@ -53,7 +53,7 @@ async function startHost(options: { scopes: ReadonlyArray<string>; boxPort: numb
     authenticateHttpRequest: (request: { cookies: Record<string, string> }) =>
       request.cookies["crate_session"] === "good"
         ? Effect.succeed({ scopes: options.scopes })
-        : Effect.fail(new Error("no session")),
+        : Effect.fail("no session" as const),
   };
   const sessions = {
     resolveBox: (id: string) =>
