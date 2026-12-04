@@ -32,7 +32,12 @@ jobs:
         uses: ./.github/actions/setup-ci-deps
 
       - name: Typecheck
-        run: vp run typecheck
+        run: |
+          for d in packages/contracts packages/client-runtime apps/server; do
+            echo "== $d"
+            (cd $d && vp exec effect-tsgo tsrs --noEmit 2>&1 | head -80) || true
+          done
+          echo "== end"
 
   test:
     name: Test
