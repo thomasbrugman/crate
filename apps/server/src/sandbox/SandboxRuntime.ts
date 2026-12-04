@@ -37,16 +37,22 @@ class BoxIdleSweepError extends Schema.TaggedError<BoxIdleSweepError>()("BoxIdle
   cause: Schema.Unknown,
 }) {}
 
-export const runBoxIdleSweep = (lifecycle: Pick<BoxLifecycle, "idleSweep">): Effect.Effect<void> =>
+export const runBoxIdleSweep = (
+  lifecycle: Pick<BoxLifecycle, "idleSweep">,
+  onDestroyed?: (sessionId: string) => void,
+): Effect.Effect<void> =>
   Effect.tryPromise({
     try: () => lifecycle.idleSweep(),
     catch: (cause) => new BoxIdleSweepError({ cause }),
   }).pipe(
-    Effect.tap((destroyed) =>
-      destroyed.length > 0
+    Effect.tap((destroyed) => {
+      // T26e: a destroyed Box's gateway entry goes with it, or a swept Box keeps answering.
+      // Only ids the sweep actually destroyed are reported; a refused destroy keeps its entry.
+      if (onDestroyed) for (const sessionId of destroyed) onDestroyed(sessionId);
+      return destroyed.length > 0
         ? Effect.logInfo("Cloud box sweep destroyed recorded boxes", { count: destroyed.length })
-        : Effect.void,
-    ),
+        : Effect.void;
+    }),
     Effect.catch((error) =>
       Effect.logWarning("Cloud box sweep failed; the next round retries", {
         error: error.cause instanceof Error ? error.cause.name : "unknown",
@@ -57,8 +63,15 @@ export const runBoxIdleSweep = (lifecycle: Pick<BoxLifecycle, "idleSweep">): Eff
 /** T26d: the sweep on a timer, first run right away. Fork it scoped for the server's lifetime. */
 export const boxIdleSweepLoop = (
   lifecycle: Pick<BoxLifecycle, "idleSweep">,
-  interval: Duration.Input = BOX_SWEEP_INTERVAL,
-) => runBoxIdleSweep(lifecycle).pipe(Effect.repeat(Schedule.spaced(interval)));
+  options?: {
+    readonly interval?: Duration.Input;
+    /** T26e: called with each Box the sweep destroyed (the gateway drops its entry). */
+    readonly onDestroyed?: (sessionId: string) => void;
+  },
+) =>
+  runBoxIdleSweep(lifecycle, options?.onDestroyed).pipe(
+    Effect.repeat(Schedule.spaced(options?.interval ?? BOX_SWEEP_INTERVAL)),
+  );
 
 export interface SandboxRuntime {
   readonly provider: CrateSandboxProvider;

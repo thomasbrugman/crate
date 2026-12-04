@@ -115,6 +115,29 @@ const withBoxes = <A, E, R>(
     return yield* body({ service, runtime, restartService });
   }).pipe(Effect.scoped);
 
+it.effect("T26e: dropGatewayEntry drops only the gateway entry; the record stays stoppable", () => {
+  const fake = makeFakeStart();
+  return withBoxes({ startImpl: fake.impl }, ({ service }) =>
+    Effect.gen(function* () {
+      const started = yield* service.start(REQUEST);
+      assert.ok(started.kind === "started");
+      const sessionId = started.sessionId;
+      assert.ok(service.resolveBox(sessionId) !== undefined);
+      service.dropGatewayEntry(sessionId);
+      assert.strictEqual(service.resolveBox(sessionId), undefined);
+      // The Box is still recorded and listed: the sweep already destroyed it in the real flow,
+      // and any other caller can still see and stop it.
+      const listed = yield* service.list;
+      assert.deepStrictEqual(
+        listed.boxes.map((box) => box.sessionId),
+        [sessionId],
+      );
+      const stopped = yield* service.stop({ sessionId });
+      assert.strictEqual(stopped.kind, "stopped");
+    }),
+  );
+});
+
 it.effect("lists nothing, with the cap and warning level, when no Box is recorded", () =>
   withBoxes({}, ({ service }) =>
     Effect.gen(function* () {

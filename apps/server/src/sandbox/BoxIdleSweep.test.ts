@@ -32,6 +32,8 @@ const withSweep = <A, E, R>(
   options: {
     provider?: CrateSandboxProvider;
     maxAgeMs?: number;
+    /** T26e: collected gateway-drop reports, one per Box the sweep destroyed. */
+    destroyedIds?: string[];
   },
   body: (context: {
     lifecycle: BoxLifecycle;
@@ -52,7 +54,11 @@ const withSweep = <A, E, R>(
       ...(options.maxAgeMs !== undefined ? { maxAgeMs: options.maxAgeMs } : {}),
       now: () => now,
     });
-    yield* boxIdleSweepLoop(lifecycle).pipe(Effect.forkScoped);
+    yield* boxIdleSweepLoop(lifecycle, {
+      ...(options.destroyedIds
+        ? { onDestroyed: (id: string) => void options.destroyedIds?.push(id) }
+        : {}),
+    }).pipe(Effect.forkScoped);
     return yield* body({ lifecycle, provider, setNow: (ms) => (now = ms) });
   }).pipe(Effect.scoped);
 
@@ -136,3 +142,50 @@ it.effect("never touches a Box inside the cap", () =>
     }),
   ),
 );
+
+it.effect("T26e: reports exactly the destroyed id to onDestroyed", () => {
+  const destroyedIds: string[] = [];
+  return withSweep({ maxAgeMs: 60_000, destroyedIds }, ({ lifecycle, provider, setNow }) =>
+    Effect.gen(function* () {
+      yield* registerBox(lifecycle, provider, "cs_old");
+      setNow(1_000_000 + 5_000);
+      yield* registerBox(lifecycle, provider, "cs_young");
+      setNow(1_000_000 + 61_000);
+      yield* adjustUntil(() => destroyedIds.length > 0);
+      assert.deepStrictEqual(destroyedIds, ["cs_old"]);
+      // Later sweeps destroy nothing more and report nothing more.
+      yield* adjustUntil(() => false);
+      assert.deepStrictEqual(destroyedIds, ["cs_old"]);
+    }),
+  );
+});
+
+it.effect("T26e: a refused destroy reports nothing and keeps the gateway entry", () => {
+  const memory = makeMemoryProvider();
+  const destroyedIds: string[] = [];
+  let destroys = 0;
+  const provider: CrateSandboxProvider = {
+    ...memory,
+    connect: async (id, options) => {
+      const box = await memory.connect!(id, options);
+      return {
+        ...box,
+        destroy: async () => {
+          destroys += 1;
+          if (destroys === 1) throw new Error("provider refused");
+          await box.destroy();
+        },
+      };
+    },
+  };
+  return withSweep({ provider, maxAgeMs: 60_000, destroyedIds }, ({ lifecycle, setNow }) =>
+    Effect.gen(function* () {
+      yield* registerBox(lifecycle, provider, "cs_old");
+      setNow(1_000_000 + 61_000);
+      yield* adjustUntil(() => destroys === 1);
+      assert.deepStrictEqual(destroyedIds, []);
+      yield* adjustUntil(() => destroys === 2);
+      assert.deepStrictEqual(destroyedIds, ["cs_old"]);
+    }),
+  );
+});

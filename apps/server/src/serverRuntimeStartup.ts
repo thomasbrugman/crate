@@ -31,6 +31,7 @@ import * as Schema from "effect/Schema";
 
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
+import * as CloudSessions from "./sandbox/CloudSessions.ts";
 import { boxIdleSweepLoop, sharedSandboxRuntime } from "./sandbox/SandboxRuntime.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import { flushCompileCache } from "./compileCache.ts";
@@ -473,8 +474,14 @@ const sandboxCleanupAtStart = Effect.fn("serverRuntimeStartup.sandboxCleanup")(f
   const report = yield* Effect.promise(() => runtime.startup());
   yield* Effect.logInfo("Sandbox cleanup at start", report);
   // T26d: the Box sweep (hard age cap, opt-in idle destroy) for the server's lifetime. Without
-  // this nothing ever stops a Box on its own.
-  yield* Effect.forkScoped(boxIdleSweepLoop(runtime.lifecycle));
+  // this nothing ever stops a Box on its own. T26e: a swept Box's gateway entry goes with it,
+  // so it stops answering right away instead of at the next Host restart.
+  const cloudSessions = yield* CloudSessions.CloudSessions;
+  yield* Effect.forkScoped(
+    boxIdleSweepLoop(runtime.lifecycle, {
+      onDestroyed: (sessionId) => cloudSessions.dropGatewayEntry(sessionId),
+    }),
+  );
 });
 
 const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: StartupOptions) {
