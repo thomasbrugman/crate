@@ -150,6 +150,16 @@ Blocked by: T25. Done when: the list matches the registry, stop removes a Box an
 Status: in review (serverRuntimeStartup forks `boxIdleSweepLoop`, 5-minute interval).
 Blocked by: T26a. Done when: a recorded Box older than the cap is destroyed and unrecorded by the sweep in a test with a fake clock, a failed destroy is retried on the next run, and a Box inside the cap is untouched.
 
+## T26e. Drop the gateway entry when the sweep destroys a Box
+
+The T26d sweep destroys an aged Box by recorded id, but the Box's gateway entry (`/box/<sessionId>/`) stays registered until the Host restarts. Remove the gateway entry in the same destroy path so a swept Box stops answering. Small; must land before T25c makes starts live.
+Blocked by: T26d. Done when: a sweep destroy also drops the gateway entry in a test, and a refused destroy leaves the entry in place.
+
+## T26f. Wire isBusy for the idle destroy, or document it as inert
+
+`BoxLifecycle.idleSweep` takes an opt-in idle destroy (`CRATE_IDLE_STOP_MINUTES`), but nothing reports whether a Box is busy, so the option cannot work as named. Either wire a busy probe (a turn running in the Box) or document the option as inert until one exists. Small; decide before T25c makes starts live.
+Blocked by: T26d. Done when: the idle destroy skips a busy Box in a test, or the option is documented as inert wherever it is named.
+
 ## T27. Docs refresh for UI wiring
 
 Update SELF-HOSTING.md (status, provider keys screen, Box list, cap, cost note) and mark T4, T6 and T16 open items done in this file. Add the per-Box subdomain isolation launch blocker to the known gaps. Add one line to the provider keys section: until T29, Claude Code and Codex in a Box both need an API key, and subscription logins are not used.
