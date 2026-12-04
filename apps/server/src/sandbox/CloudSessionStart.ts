@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off extendsNativeError:off
 /**
  * Ticket T25a: start a cloud session (design/T25-cloud-thread.md).
  *
