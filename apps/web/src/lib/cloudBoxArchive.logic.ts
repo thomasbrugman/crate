@@ -6,16 +6,9 @@
  */
 import { msg } from "gt-react";
 
-import type { ConnectionTarget } from "@t3tools/client-runtime/connection";
-
 import { m, type MessageResolver } from "../i18n/messages";
 
-/** The session id a GatewayConnectionTarget points at, from its /box/<sessionId> URL path. */
-export function cloudBoxSessionIdFromTarget(target: ConnectionTarget | undefined): string | null {
-  if (target === undefined || target._tag !== "GatewayConnectionTarget") return null;
-  const match = /\/box\/([^/]+)/.exec(target.httpBaseUrl);
-  return match?.[1] ?? null;
-}
+export { cloudBoxSessionIdFromTarget } from "./cloudBoxTargets";
 
 export type CloudBoxArchivePlan = "skip" | "archive-only" | "archive-and-stop";
 

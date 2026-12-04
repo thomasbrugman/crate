@@ -142,6 +142,7 @@ import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNowMinute } from "../hooks/useNowMinute";
 import {
+  readEnvironment,
   useEnvironmentIdentities,
   useConnectedEnvironmentIds,
   useEnvironmentMachines,
@@ -156,7 +157,9 @@ import {
   useQuietThreadShells,
 } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
-import { primaryServerKeybindingsAtom } from "../state/server";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
+import { useAtomCommand } from "../state/use-atom-command";
+import { cloudBoxSessionIdFromTarget } from "../lib/cloudBoxTargets";
 import { environmentProjects } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
@@ -964,6 +967,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     archiveThread,
     deleteThread,
   } = useThreadActions();
+  const reopenCloudBox = useAtomCommand(serverEnvironment.cloudSessionsReopen, {
+    reportFailure: false,
+  });
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
@@ -1491,12 +1497,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     return mapping;
   })();
 
-  const navigateToThread = (threadRef: ScopedThreadRef) => {
+  const navigateToThread = async (threadRef: ScopedThreadRef) => {
     if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) {
       clearSelection();
     }
     if (isMobile) {
       setOpenMobile(false);
+    }
+    // T25b (design/T25b-web-cloud-box.md point 5): after a Host restart the gateway lost the
+    // Box's route, so a cloud thread reopens its Box before opening. The call is cheap when the
+    // route is still live. A Box that is gone opens anyway and shows the connection error, as
+    // for any unreachable environment.
+    const cloudBoxSessionId = cloudBoxSessionIdFromTarget(
+      readEnvironment(threadRef.environmentId)?.entry.target,
+    );
+    if (cloudBoxSessionId !== null && primaryEnvironmentId !== null) {
+      await reopenCloudBox({ environmentId: primaryEnvironmentId, input: { sessionId: cloudBoxSessionId } });
     }
     return router.navigate({
       to: "/$environmentId/$threadId",
