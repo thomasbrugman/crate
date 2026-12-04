@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import { afterEach, describe, expect, it } from "vite-plus/test";
+import { WebSocket } from "ws";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as BoxGatewayMount from "./BoxGatewayMount.ts";
@@ -145,5 +146,21 @@ describe("BoxGatewayMount", () => {
     );
     const port = await listen(server);
     expect(await (await get(port, "/box/cs_known/")).text()).toBe("host");
+  });
+
+  it("refuses a WebSocket upgrade without a session, and never reaches the Box", async () => {
+    const box = await startBox();
+    const host = await startHost({ scopes: [AuthOrchestrationOperateScope], boxPort: box.port });
+    const outcome = await new Promise<string>((resolve) => {
+      const socket = new WebSocket(`ws://127.0.0.1:${host.port}/box/cs_known/ws`);
+      socket.on("unexpected-response", (_request, response) => {
+        resolve(String(response.statusCode));
+        response.resume();
+      });
+      socket.on("open", () => resolve("open"));
+      socket.on("error", () => undefined);
+    });
+    expect(outcome).toBe("401");
+    expect(box.seen).toHaveLength(0);
   });
 });
