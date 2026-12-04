@@ -1,0 +1,46 @@
+# T25: start a thread in a cloud box (design)
+
+Status: proposal for review. T25 is split in three, like T24 (SPEC addendum 5 to 7, 11, 12):
+
+- **T25a, server.** PR 1: `CloudSessionStart.ts` (this note, with tests on the in-memory provider, nothing wired). PR 2: wiring (service in the server layer, `cloudSession.start` RPC, gateway mount, Box-server credential header).
+- **T25b, web.** "Cloud box" choice on the new-thread screen, the missing-key and no-snapshot messages, and connecting to `/box/<id>` as an environment.
+- **T25c, setup button.** Runs the setup prompt in a large Box and hands back the `t3.json` change uncommitted (SPEC addendum 7). Kept apart because the ticket allows it and the copy-back step is its own risk.
+
+## What exists already, and what does not
+
+Modules exist for each step (SessionStart, SnapshotRegistry, BoxLifecycle, BoxGateway, CredentialStore). None of them is called when a user starts a thread: the server only runs the start-up cleanup. The gateway is mounted nowhere. Nothing reads the `X-Crate-Box-Credential` header in the Box, and nothing puts a crate server into the Box image (T5 only says "installed"). T25 connects these; it does not add a new way of doing any of them.
+
+## Start flow (T25a PR 1)
+
+`startCloudSession(deps, {repo, branch, harness, repoVisibility?})`, in this order, each step stopping with an answer the UI can show:
+
+1. Harness is Claude Code or Codex, else `harnessUnavailable` (SPEC 5). Claude uses the Anthropic key, Codex the OpenAI key.
+2. `CredentialStore.sessionSecrets` gives the provider key and the best-matching repo token (T24 scope rules). A missing provider key is `missingKey` with the key name (SPEC 6: blocked, link to Settings, no fallback to the Host).
+3. No crate server command configured is `notConfigured` (see "Open: where the crate server comes from").
+4. The branch must have a ready snapshot that the provider still holds, else `noSnapshot` (SPEC 7: the UI shows the setup button). A session start never builds a snapshot. If the snapshot disappears during the start, the answer is also `noSnapshot`.
+5. The key parts for the branch head come from the caller (`resolveKeyParts`), with the setup script string when the repo has one, because the registry key is derived from both.
+6. `startSession` creates the Box from the snapshot with the secrets plus a random 256-bit per-Box credential (`CRATE_BOX_CREDENTIAL`, an SDK secret like the provider key), checks out the branch, logs Codex in, starts the crate server.
+7. The Box id is recorded in `BoxLifecycle` under a new session id `cs_<24 hex>`, and the Box is added to the gateway's registry with the header `X-Crate-Box-Credential: <credential>`. If either step fails, the Box is destroyed through the handle just created, so a Box that crate cannot track never keeps running.
+
+The result `started` carries the session id and the provider Box id. The Box is reached at `/box/<sessionId>/` (T3 gateway design). The credential never leaves the host process: not in the result, not in logs.
+
+## Host to Box authentication (T25a PR 2, not in PR 1)
+
+The preview transport uses `Authorization` for the Upstash bearer, so the host cannot use it for the Box's own login. The Box's crate server will accept the credential in `X-Crate-Box-Credential` only when `CRATE_BOX_CREDENTIAL` is set in its environment, compare it in constant time, and treat a match as the owner's session. Without that variable, the header does nothing, so a normal crate server is unchanged. This is the "small server change" the gateway design already names.
+
+## Open: where the crate server comes from
+
+A Box needs a crate server build before a session can run. Options:
+
+1. Build crate from its public repo inside the build Box, as part of the snapshot build. Works without a release, slow once per snapshot, and the build is cached with the snapshot (`crateBuild` is already part of the snapshot key).
+2. Install a published npm package. Needs a release, which is out of scope for this round.
+
+Recommended: option 1. PR 1 takes the server command as configuration, so nothing here depends on the choice. Until a command is configured the start answers `notConfigured`. The install step for option 1 is not part of T25a. It must be proven on a real Box, so it belongs with the smoke test and is raised with the owner before that test.
+
+## Not in PR 1
+
+RPC and permissions, mounting the gateway, the credential header in the Box server, resolving key parts from the branch head, removing a gateway entry when a Box is stopped (T26), the running-Boxes cap (T26), and any web change.
+
+## Tests (PR 1)
+
+In-memory provider only: started (secrets, recorded id, gateway entry, preview), Codex key choice, unsupported harness, missing key, other store failures pass through, no snapshot, dead snapshot, no server command, invalid repo, and a Box without an id is destroyed with nothing registered.
