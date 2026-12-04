@@ -165,6 +165,7 @@ Blocked by: T26d. Done when: the idle destroy skips a busy Box in a test, or the
 ## T26g. Checkpoint a busy Box before the hard cap destroys it
 
 The hard age cap (T26d, `CRATE_IDLE_STOP_MAX_HOURS`, default 6 h) destroys a Box at the cap even while a turn is running, losing uncommitted work in it. Add a beforeDestroy checkpoint (commit or snapshot the working state, per design/T26-running-boxes.md's checkpoint hooks) or make the cap skip a Box with a running turn. Small; track before T25c makes starts live.
+Status: in review (decision: beforeDestroy checkpoint - commit+push the working tree through the session credential helper to a crate-checkpoint/<box id> side branch, never a provider snapshot; secret paths excluded; the stop button skips it; the skip-a-busy-Box alternative needs the busy probe T26f deferred).
 Blocked by: T26d. Done when: a Box destroyed at the cap has its working state checkpointed first, or a Box with a running turn is not destroyed.
 
 ## T27. Docs refresh for UI wiring
