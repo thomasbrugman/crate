@@ -9,13 +9,14 @@ import type { GatewayBox } from "./BoxGateway.ts";
 import { BoxLifecycle } from "./BoxLifecycle.ts";
 import {
   BOX_CREDENTIAL_HEADER,
+  deriveBoxCredential,
   startCloudSession,
   type CloudSessionStartDeps,
 } from "./CloudSessionStart.ts";
 import { CredentialError } from "./CredentialStore.ts";
 import { computeSetupKey } from "./EnvironmentSetup.ts";
 import type { CrateBox, CrateSandboxProvider } from "./SandboxProvider.ts";
-import { BOX_CREDENTIAL_ENV } from "./SessionStart.ts";
+import { BOX_CREDENTIAL_ENV, SERVER_GIT_ENV } from "./SessionStart.ts";
 import { SnapshotRegistry, type SnapshotKeyParts } from "./SnapshotRegistry.ts";
 
 const dirs: string[] = [];
@@ -33,6 +34,8 @@ const LOCK = "lockfile-contents-v1";
 const T3JSON = JSON.stringify({ scripts: [] });
 const SETUP_SCRIPT = "pnpm setup:project";
 const KEY = "sk-ant-test-value-0123456789";
+/** Fixed host key for the derived credential: the start must use exactly what the host derives. */
+const HOST_KEY = new Uint8Array(32).fill(7);
 
 const keyParts: SnapshotKeyParts = {
   provider: "fake",
@@ -135,6 +138,7 @@ async function setup(
     },
     resolveKeyParts: async () => ({ keyParts, setupScript: SETUP_SCRIPT }),
     serverCommand: "crate serve",
+    credentialFor: async (sessionId) => deriveBoxCredential(HOST_KEY, sessionId),
     newId: () => "abc123",
     now: () => 1_000,
     ...opts.overrides,
@@ -143,6 +147,17 @@ async function setup(
 }
 
 const REQUEST = { repo: "acme/app", branch: "main", harness: "claudeAgent" };
+
+describe("deriveBoxCredential", () => {
+  it("is stable per session, differs across sessions and across host keys", () => {
+    const otherKey = new Uint8Array(32).fill(8);
+    const first = deriveBoxCredential(HOST_KEY, "cs_a");
+    expect(deriveBoxCredential(HOST_KEY, "cs_a")).toBe(first);
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(deriveBoxCredential(HOST_KEY, "cs_b")).not.toBe(first);
+    expect(deriveBoxCredential(otherKey, "cs_a")).not.toBe(first);
+  });
+});
 
 describe("startCloudSession", () => {
   it("starts a Box from the snapshot, records its id and registers it with the gateway", async () => {
@@ -159,12 +174,21 @@ describe("startCloudSession", () => {
     expect(Object.keys(secrets).sort()).toEqual(
       ["ANTHROPIC_API_KEY", BOX_CREDENTIAL_ENV, "GITHUB_TOKEN"].sort(),
     );
+    // T26c: the derived credential goes to both the Box environment and the gateway header.
+    const credential = deriveBoxCredential(HOST_KEY, "cs_abc123");
+    expect(secrets[BOX_CREDENTIAL_ENV]).toBe(credential);
     expect(secrets[BOX_CREDENTIAL_ENV]).toMatch(/^[0-9a-f]{64}$/);
     expect((await lifecycle.list()).map((r) => [r.sessionId, r.boxId, r.repo, r.branch])).toEqual([
       ["cs_abc123", "box-1", "acme/app", "main"],
     ]);
+    // T26c: the record carries the restart spec the server was started with.
+    expect((await lifecycle.list())[0]?.server).toEqual({
+      command: "crate serve",
+      cwd: "/workspace/repo",
+      env: SERVER_GIT_ENV,
+    });
     const entry = gateway.get("cs_abc123");
-    expect(entry?.headers).toEqual({ [BOX_CREDENTIAL_HEADER]: secrets[BOX_CREDENTIAL_ENV] });
+    expect(entry?.headers).toEqual({ [BOX_CREDENTIAL_HEADER]: credential });
     expect((await entry?.preview())?.url).toBe("https://preview.example");
     expect(state.destroyed).toBe(0);
   });

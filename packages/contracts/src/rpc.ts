@@ -60,6 +60,8 @@ import {
 import {
   CloudBoxList,
   CloudSessionError,
+  CloudSessionReopenInput,
+  CloudSessionReopenResult,
   CloudSessionStartInput,
   CloudSessionStartResult,
   CloudSessionStopInput,
@@ -643,6 +645,7 @@ export const WS_METHODS = {
   cloudSessionsStart: "cloudSessions.start",
   cloudSessionsList: "cloudSessions.list",
   cloudSessionsStop: "cloudSessions.stop",
+  cloudSessionsReopen: "cloudSessions.reopen",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
   serverUninstallAcpRegistryManagedBinary: "server.uninstallAcpRegistryManagedBinary",
@@ -1132,6 +1135,12 @@ const WsCloudSessionsListRpc = Rpc.make(WS_METHODS.cloudSessionsList, {
 const WsCloudSessionsStopRpc = Rpc.make(WS_METHODS.cloudSessionsStop, {
   payload: CloudSessionStopInput,
   success: CloudSessionStopResult,
+  error: Schema.Union([CloudSessionError, EnvironmentAuthorizationError]),
+});
+
+const WsCloudSessionsReopenRpc = Rpc.make(WS_METHODS.cloudSessionsReopen, {
+  payload: CloudSessionReopenInput,
+  success: CloudSessionReopenResult,
   error: Schema.Union([CloudSessionError, EnvironmentAuthorizationError]),
 });
 
@@ -2636,6 +2645,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsCloudSessionsStartRpc,
   WsCloudSessionsListRpc,
   WsCloudSessionsStopRpc,
+  WsCloudSessionsReopenRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,
   WsServerUninstallAcpRegistryManagedBinaryRpc,

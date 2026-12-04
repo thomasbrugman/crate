@@ -73,11 +73,41 @@ export const CloudSessionStopResult = Schema.Union([
 ]);
 export type CloudSessionStopResult = typeof CloudSessionStopResult.Type;
 
+export const CloudSessionReopenInput = Schema.Struct({ sessionId: Schema.String });
+export type CloudSessionReopenInput = typeof CloudSessionReopenInput.Type;
+
+/**
+ * T26c (design/T26-running-boxes.md): bring a recorded Box back after a Host restart. The answer
+ * never carries the credential or a secret.
+ */
+export const CloudSessionReopenResult = Schema.Union([
+  /**
+   * The Box answers the derived credential and is back on the gateway. `restarted` means the
+   * crate server in the Box had died and was started again: any turn that was running is gone.
+   */
+  Schema.Struct({ kind: Schema.Literal("ready"), restarted: Schema.Boolean }),
+  /** No recorded Box has this id. Nothing was touched. */
+  Schema.Struct({ kind: Schema.Literal("notFound") }),
+  /** The provider no longer has the Box. Its record was dropped. */
+  Schema.Struct({ kind: Schema.Literal("gone") }),
+  /** The provider could not be reached or did not answer in time. The record was kept. */
+  Schema.Struct({ kind: Schema.Literal("unreachable") }),
+  /** The Box is there but its server does not answer, even after an in-place restart. The record and the Box are kept; stopping it is the owner's call. */
+  Schema.Struct({ kind: Schema.Literal("unhealthy") }),
+]);
+export type CloudSessionReopenResult = typeof CloudSessionReopenResult.Type;
+
 /** A real failure (provider down, git fetch failed). The detail stays in the host log; it can carry a repo name, never a secret. */
 export class CloudSessionError extends Schema.TaggedError<CloudSessionError>()(
   "CloudSessionError",
   {
-    reason: Schema.Literals(["invalid-request", "start-failed", "stop-failed", "list-failed"]),
+    reason: Schema.Literals([
+      "invalid-request",
+      "start-failed",
+      "stop-failed",
+      "list-failed",
+      "reopen-failed",
+    ]),
   },
 ) {
   override get message(): string {
@@ -87,6 +117,8 @@ export class CloudSessionError extends Schema.TaggedError<CloudSessionError>()(
         ? "The cloud box could not be started. Nothing was left running."
         : this.reason === "stop-failed"
           ? "The cloud box could not be stopped. It is still listed, so you can try again."
-          : "The list of cloud boxes could not be read.";
+          : this.reason === "reopen-failed"
+            ? "The cloud box could not be reopened. It is still listed, so you can try again."
+            : "The list of cloud boxes could not be read.";
   }
 }

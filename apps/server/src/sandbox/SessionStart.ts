@@ -127,6 +127,15 @@ export interface SessionStartResult {
   readonly builtSnapshot: boolean;
   /** True when the checkout no longer matches the snapshot key; T6 should refresh. */
   readonly stale: boolean;
+  /**
+   * T26c: exactly what the crate server was started with (command, working directory, non-secret
+   * process env). The host records it so a later reopen can start the same server in place.
+   */
+  readonly server: {
+    readonly command: string;
+    readonly cwd: string;
+    readonly env?: Record<string, string>;
+  };
   readonly timings: SessionStartTimings;
 }
 
@@ -391,10 +400,11 @@ export async function startSession(input: SessionStartInput): Promise<SessionSta
     await loginHarnesses(box, input.secrets);
 
     const serverAt = Date.now();
+    const serverEnv = hasToken ? { ...SERVER_GIT_ENV } : undefined;
     const server = await startServerInBox(box, {
       serverCommand: input.serverCommand,
       cwd: workdir,
-      ...(hasToken ? { env: { ...SERVER_GIT_ENV } } : {}),
+      ...(serverEnv ? { env: serverEnv } : {}),
       ...(input.readyTimeoutMs ? { readyTimeoutMs: input.readyTimeoutMs } : {}),
     });
     const environment: BoxEnvironment = {
@@ -412,6 +422,11 @@ export async function startSession(input: SessionStartInput): Promise<SessionSta
       snapshotId,
       builtSnapshot,
       stale,
+      server: {
+        command: input.serverCommand,
+        cwd: workdir,
+        ...(serverEnv ? { env: serverEnv } : {}),
+      },
       timings: {
         boxCreateMs,
         fetchCheckoutMs,

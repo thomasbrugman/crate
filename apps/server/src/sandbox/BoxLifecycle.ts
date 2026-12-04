@@ -18,6 +18,16 @@ import type { CrateBox, CrateSandboxProvider } from "./SandboxProvider.ts";
 
 export type BoxState = "running" | "paused";
 
+/**
+ * T26c: what an in-place server restart needs after a Host restart (design/T26-running-boxes.md).
+ * Recorded at start; `env` holds only non-secret process env (the T22 git config), never a key.
+ */
+export interface BoxServerSpec {
+  readonly command: string;
+  readonly cwd: string;
+  readonly env?: Record<string, string>;
+}
+
 export interface BoxRecord {
   readonly sessionId: string;
   readonly boxId: string;
@@ -26,6 +36,8 @@ export interface BoxRecord {
   readonly createdAt: number;
   readonly lastActivity: number;
   readonly state: BoxState;
+  /** How the crate server was started in this Box. Absent on records from before T26c. */
+  readonly server?: BoxServerSpec;
 }
 
 interface LifecycleData {
@@ -81,7 +93,7 @@ export class BoxLifecycle {
   async register(
     sessionId: string,
     box: CrateBox,
-    meta: { repo: string; branch: string },
+    meta: { repo: string; branch: string; server?: BoxServerSpec },
   ): Promise<void> {
     if (!box.id || !SAFE_ID.test(box.id)) {
       // The Box exists and may hold secrets: an untrackable Box must not keep running.
@@ -103,8 +115,21 @@ export class BoxLifecycle {
         createdAt: now,
         lastActivity: now,
         state: "running",
+        ...(meta.server ? { server: meta.server } : {}),
       };
     });
+  }
+
+  /**
+   * Drop the record WITHOUT contacting the provider: the caller already learned the Box is
+   * gone (a not-found answer). Never the way to stop a live Box; that is `stop`.
+   */
+  async drop(sessionId: string): Promise<boolean> {
+    const record = (await this.list()).find((r) => r.sessionId === sessionId);
+    if (!record) return false;
+    await this.mutate((data) => void delete data.boxes[sessionId]);
+    this.tabs.delete(sessionId);
+    return true;
   }
 
   /**
@@ -388,8 +413,27 @@ function parse(raw: string): LifecycleData {
       typeof r.lastActivity === "number" &&
       (r.state === "running" || r.state === "paused")
     ) {
-      boxes[key] = { ...r };
+      const { server: rawServer, ...rest } = r;
+      const server = parseServerSpec(rawServer);
+      boxes[key] = server ? { ...rest, server } : rest;
     }
   }
   return { version: 1, boxes };
+}
+
+/** Keeps a recorded restart spec only when it has the exact shape; never rejects the record. */
+function parseServerSpec(value: unknown): BoxServerSpec | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { command, cwd, env } = value as { command?: unknown; cwd?: unknown; env?: unknown };
+  if (typeof command !== "string" || command === "" || typeof cwd !== "string" || cwd === "") {
+    return undefined;
+  }
+  if (env === undefined) return { command, cwd };
+  if (typeof env !== "object" || env === null) return undefined;
+  const clean: Record<string, string> = Object.create(null) as Record<string, string>;
+  for (const [name, item] of Object.entries(env)) {
+    if (typeof item !== "string") return undefined;
+    clean[name] = item;
+  }
+  return { command, cwd, env: clean };
 }

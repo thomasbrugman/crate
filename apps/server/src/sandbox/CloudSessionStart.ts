@@ -13,7 +13,7 @@
  *
  * Every failure after the Box exists destroys the Box, by the handle it just created.
  */
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 
 import type { GatewayBox } from "./BoxGateway.ts";
 import { BOX_SERVER_PORT } from "./BoxEnvironment.ts";
@@ -26,6 +26,14 @@ import type { SnapshotKeyParts, SnapshotRegistry } from "./SnapshotRegistry.ts";
 
 /** Header the gateway adds so the Box's crate server can tell the host from anyone else. */
 export const BOX_CREDENTIAL_HEADER = "X-Crate-Box-Credential";
+
+/**
+ * T26c (design/T26-running-boxes.md): the per-Box credential is derived, never stored. The host
+ * key lives in the host's secret store; after a Host restart the same credential is recomputed,
+ * so a recorded Box can be reopened without the Box changing anything.
+ */
+export const deriveBoxCredential = (hostKey: Uint8Array, sessionId: string): string =>
+  createHmac("sha256", hostKey).update(`crate-box-credential:${sessionId}`).digest("hex");
 
 /** Harnesses that run in a Box today, and the provider key each one needs (SPEC addendum 5). */
 export const CLOUD_HARNESS_KEYS = {
@@ -103,6 +111,12 @@ export interface CloudSessionStartDeps {
   ) => Promise<{ readonly keyParts: SnapshotKeyParts; readonly setupScript?: string }>;
   /** Command that starts the crate server in the Box. Undefined means not configured. */
   readonly serverCommand: string | undefined;
+  /**
+   * T26c: the credential for one session, derived from the host key (never random per start, so
+   * the host can recompute it after a restart). Called once the session id is chosen, before the
+   * Box is created.
+   */
+  readonly credentialFor: (sessionId: string) => Promise<string>;
   /** Called when the checkout no longer matches the snapshot (T6 refresh). */
   readonly onStale?: (repo: string, branch: string) => void;
   readonly readyTimeoutMs?: number;
@@ -195,7 +209,10 @@ export async function startCloudSession(
   }
 
   const { keyParts, setupScript } = await deps.resolveKeyParts(request.repo, request.branch);
-  const credential = randomBytes(32).toString("hex");
+  // The session id is chosen before the Box exists: the credential is derived from it and must
+  // be in the Box's creation-time environment.
+  const sessionId = `cs_${(deps.newId ?? (() => randomBytes(12).toString("hex")))()}`;
+  const credential = await deps.credentialFor(sessionId);
 
   let started: SessionStartResult;
   try {
@@ -218,11 +235,14 @@ export async function startCloudSession(
   }
 
   // From here the Box exists and holds the owner's keys: any failure destroys it.
-  const sessionId = `cs_${(deps.newId ?? (() => randomBytes(12).toString("hex")))()}`;
   const box: CrateBox = started.box;
   let registered = false;
   try {
-    await deps.lifecycle.register(sessionId, box, { repo, branch: request.branch });
+    await deps.lifecycle.register(sessionId, box, {
+      repo,
+      branch: request.branch,
+      server: started.server,
+    });
     registered = true;
     deps.gateway.add(sessionId, {
       preview: () => box.preview(BOX_SERVER_PORT),

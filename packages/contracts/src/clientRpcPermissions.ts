@@ -41,6 +41,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // The list names repos and branches that are running with keys; stop destroys a Box.
   [WS_METHODS.cloudSessionsList]: AuthSettingsWriteScope,
   [WS_METHODS.cloudSessionsStop]: AuthSettingsWriteScope,
+  // Reopen restarts the server in a Box that runs with the saved keys.
+  [WS_METHODS.cloudSessionsReopen]: AuthSettingsWriteScope,
   // Listing models spends the stored API key, so only those who can choose a model may.
   [WS_METHODS.serverListTextGeneratorModels]: AuthSettingsWriteScope,
   [WS_METHODS.serverRefreshProviders]: AuthOrchestrationReadScope,
