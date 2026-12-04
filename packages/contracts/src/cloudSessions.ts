@@ -24,7 +24,11 @@ export const CloudSessionStartResult = Schema.Union([
     sessionId: Schema.String,
     boxId: Schema.String,
     startedAt: Schema.Number,
+    /** Set when this start brought the running count to the warning level and no warning went out in the last hour. */
+    costWarning: Schema.optional(Schema.Struct({ running: Schema.Number })),
   }),
+  /** The cap on running Boxes is reached. Nothing was started. */
+  Schema.Struct({ kind: Schema.Literal("capReached"), cap: Schema.Number, running: Schema.Number }),
   Schema.Struct({ kind: Schema.Literal("harnessUnavailable"), harness: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("missingKey"), provider: CloudProviderKeyName }),
   Schema.Struct({ kind: Schema.Literal("noSnapshot") }),
@@ -36,16 +40,53 @@ export const CloudSessionStartResult = Schema.Union([
 ]);
 export type CloudSessionStartResult = typeof CloudSessionStartResult.Type;
 
+/**
+ * One Box crate started itself, from its own record (matched by recorded id, never by listing the
+ * account). `unknown` means the provider could not be reached or no longer answers for it.
+ */
+export const CloudBoxSummary = Schema.Struct({
+  sessionId: Schema.String,
+  repo: Schema.String,
+  branch: Schema.String,
+  startedAt: Schema.Number,
+  status: Schema.Literals(["running", "paused", "unknown"]),
+});
+export type CloudBoxSummary = typeof CloudBoxSummary.Type;
+
+export const CloudBoxList = Schema.Struct({
+  boxes: Schema.Array(CloudBoxSummary),
+  /** Starts are refused while this many Boxes are running. */
+  cap: Schema.Number,
+  /** The running count at which a start returns a cost warning. */
+  warnAt: Schema.Number,
+});
+export type CloudBoxList = typeof CloudBoxList.Type;
+
+export const CloudSessionStopInput = Schema.Struct({ sessionId: Schema.String });
+export type CloudSessionStopInput = typeof CloudSessionStopInput.Type;
+
+export const CloudSessionStopResult = Schema.Union([
+  /** The Box was destroyed by its recorded id and the provider no longer has it. */
+  Schema.Struct({ kind: Schema.Literal("stopped") }),
+  /** No recorded Box has this id. Nothing was touched. */
+  Schema.Struct({ kind: Schema.Literal("notFound") }),
+]);
+export type CloudSessionStopResult = typeof CloudSessionStopResult.Type;
+
 /** A real failure (provider down, git fetch failed). The detail stays in the host log; it can carry a repo name, never a secret. */
 export class CloudSessionError extends Schema.TaggedError<CloudSessionError>()(
   "CloudSessionError",
   {
-    reason: Schema.Literals(["invalid-request", "start-failed"]),
+    reason: Schema.Literals(["invalid-request", "start-failed", "stop-failed", "list-failed"]),
   },
 ) {
   override get message(): string {
     return this.reason === "invalid-request"
       ? "The repository or branch name is not valid for a cloud box."
-      : "The cloud box could not be started. Nothing was left running.";
+      : this.reason === "start-failed"
+        ? "The cloud box could not be started. Nothing was left running."
+        : this.reason === "stop-failed"
+          ? "The cloud box could not be stopped. It is still listed, so you can try again."
+          : "The list of cloud boxes could not be read.";
   }
 }
