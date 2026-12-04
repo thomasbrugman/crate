@@ -97,8 +97,10 @@ export const layer = Layer.effectDiscard(
       authorize: (request) =>
         runPromise(
           auth.authenticateHttpRequest(toAuthRequest(request)).pipe(
-            Effect.map((session) => session.scopes.includes(AuthOrchestrationOperateScope)),
-            Effect.catch(() => Effect.succeed(false)),
+            Effect.match({
+              onFailure: () => false,
+              onSuccess: (session) => session.scopes.includes(AuthOrchestrationOperateScope),
+            }),
           ),
         ),
     });
