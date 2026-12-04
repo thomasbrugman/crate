@@ -277,12 +277,12 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
             if (timer) clearTimeout(timer);
           });
           if (answer.kind !== "gone") {
-            if (answer.kind === "answered") {
-              await runtime.lifecycle.register(record.sessionId, answer.box, {
-                repo: record.repo,
-                branch: record.branch,
-              });
-            }
+            // register only reads the id (and destroys an untrackable Box); a timeout has no handle.
+            const handle = answer.kind === "answered" ? answer.box : { id: record.boxId };
+            await runtime.lifecycle.register(record.sessionId, handle as never, {
+              repo: record.repo,
+              branch: record.branch,
+            });
             if (gatewayEntry) boxes.set(record.sessionId, gatewayEntry);
             throw new Error(
               answer.kind === "answered"
