@@ -39,6 +39,7 @@ import {
 import type {
   BearerConnectionTarget,
   ConnectionTarget,
+  GatewayConnectionTarget,
   PreparedConnection,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
@@ -78,7 +79,7 @@ const isSshProfile = Schema.is(SshConnectionProfile);
 const isBearerCredential = Schema.is(BearerConnectionCredential);
 
 function primarySocketUrl(
-  target: PrimaryConnectionTarget,
+  target: Pick<PrimaryConnectionTarget, "wsBaseUrl">,
   clientMetadata: AuthClientPresentationMetadata | undefined,
   owners: ClientOwnerParams,
 ): string {
@@ -119,6 +120,28 @@ const makePrimaryBroker = Effect.fn("clientRuntime.connection.broker.makePrimary
     });
     return {
       ...authorized,
+      target,
+    } satisfies PreparedConnection;
+  });
+});
+
+/**
+ * T25b: a cloud Box behind the Host's gateway. Like the primary's cookie path: no bearer
+ * bootstrap, the browser's session cookie authenticates to the gateway, and the gateway adds
+ * the Box credential. The client never holds a Box secret.
+ */
+const makeGatewayBroker = Effect.fn("clientRuntime.connection.broker.makeGateway")(function* () {
+  const presentation = yield* ClientCapabilities.ClientPresentation;
+
+  return Effect.fn("clientRuntime.connection.broker.gateway")(function* (
+    target: GatewayConnectionTarget,
+  ) {
+    return {
+      environmentId: target.environmentId,
+      label: target.label,
+      httpBaseUrl: target.httpBaseUrl,
+      socketUrl: primarySocketUrl(target, presentation.metadata, yield* readClientOwnerParams),
+      httpAuthorization: null,
       target,
     } satisfies PreparedConnection;
   });
@@ -281,6 +304,7 @@ const makeSshBroker = Effect.fn("clientRuntime.connection.broker.makeSsh")(funct
 /** @public */
 export const make = Effect.gen(function* () {
   const primary = yield* makePrimaryBroker();
+  const gateway = yield* makeGatewayBroker();
   const bearer = yield* makeBearerBroker();
   const relay = yield* makeRelayBroker();
   const ssh = yield* makeSshBroker();
@@ -300,6 +324,8 @@ export const make = Effect.gen(function* () {
       switch (target._tag) {
         case "PrimaryConnectionTarget":
           return primary(target);
+        case "GatewayConnectionTarget":
+          return gateway(target);
         case "BearerConnectionTarget":
           return bearer({ ...entry, target });
         case "RelayConnectionTarget":

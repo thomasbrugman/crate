@@ -341,6 +341,7 @@ import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
 import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
 import { NoActiveThreadState } from "./NoActiveThreadState";
 import {
+  cloudBoxEnvironmentItemVisible,
   offersWorkspaceModes,
   resolveEffectiveEnvMode,
   resolveLocalCheckoutBranchMismatch,
@@ -1965,6 +1966,7 @@ export default function ChatView(props: ChatViewProps) {
     isEnvironmentChanging,
     readPendingEnvironmentChange,
     onEnvironmentChangeStable,
+    onCloudBoxSelectStable,
   } = useDraftEnvironmentRouting({
     draftId,
     draftThread,
@@ -1983,6 +1985,23 @@ export default function ChatView(props: ChatViewProps) {
     projectGroupingSettings,
     sendInFlightRef,
   });
+
+  // T25b: the "Cloud box" item in the Run-on selector (docs/crate/design/T25b-web-cloud-box.md).
+  const cloudBoxRepoIdentity = activeProject?.repositoryIdentity ?? null;
+  const cloudBoxProp =
+    routeKind === "draft" &&
+    draftId !== null &&
+    canChangeEnvironment &&
+    !envLocked &&
+    cloudBoxEnvironmentItemVisible({
+      connected: environmentById.get(environmentId)?.connection.phase === "connected",
+      provider: cloudBoxRepoIdentity?.provider ?? null,
+      owner: cloudBoxRepoIdentity?.owner ?? null,
+      name: cloudBoxRepoIdentity?.name ?? null,
+      branch: draftThread?.branch ?? gitStatusQuery.data?.refName ?? null,
+    })
+      ? { selected: draftThread?.cloudBox === true, onSelect: onCloudBoxSelectStable }
+      : undefined;
 
   const { focusComposer: focusComposerStable, scheduleComposerFocus: scheduleComposerFocusStable } =
     useComposerFocus(composerRef);
@@ -3876,6 +3895,9 @@ export default function ChatView(props: ChatViewProps) {
                                 supportsQuestionAttachments={supportsQuestionAttachments}
                                 maxFileAttachmentBytes={maxFileAttachmentBytes}
                                 routeKind={routeKind}
+                                startsCloudBox={
+                                  routeKind === "draft" && draftThread?.cloudBox === true
+                                }
                                 routeThreadRef={routeThreadRef}
                                 draftId={draftId}
                                 activeThreadId={activeThreadId}
@@ -4060,6 +4082,7 @@ export default function ChatView(props: ChatViewProps) {
                                   {...(canChangeEnvironment
                                     ? { onEnvironmentChange: onEnvironmentChangeStable }
                                     : {})}
+                                  cloudBox={cloudBoxProp}
                                   autoEnvironmentLabel={autoEnvironmentLabel}
                                   onAutoEnvironment={
                                     draftId &&

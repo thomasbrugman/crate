@@ -304,7 +304,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   // so the device reporting offline (often wrongly) never parks it. The report
   // still probes its live session, like any other network change.
   const targetNetwork = (network: NetworkStatus): NetworkStatus =>
-    network === "offline" && target._tag === "PrimaryConnectionTarget" ? "unknown" : network;
+    network === "offline" &&
+    (target._tag === "PrimaryConnectionTarget" || target._tag === "GatewayConnectionTarget")
+      ? "unknown"
+      : network;
   const initialIntent: SupervisorIntent = {
     desired: options?.initiallyDesired ?? false,
     network: targetNetwork(yield* connectivity.status),
@@ -644,7 +647,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           }
           break;
         case "NetworkChanged":
-          if (target._tag !== "PrimaryConnectionTarget") {
+          if (
+            target._tag !== "PrimaryConnectionTarget" &&
+            target._tag !== "GatewayConnectionTarget"
+          ) {
             if (next.network === "offline" && !ignoreOffline) {
               return false;
             }

@@ -5,6 +5,7 @@ import {
   completeConfirmDialogClose,
   readConfirmDialogState,
   respondToConfirmDialog,
+  setConfirmDialogCheckbox,
   subscribeConfirmDialogHost,
 } from "../confirmDialog";
 import {
@@ -18,6 +19,7 @@ import {
   AlertDialogTitle,
 } from "./ui/alert-dialog";
 import { Button } from "./ui/button";
+import { Checkbox } from "./ui/checkbox";
 import type { MessageResolver } from "../i18n/messages";
 
 type ConfirmationCopy = {
@@ -89,6 +91,12 @@ export function ConfirmDialogHost() {
             </AlertDialogDescription>
           ) : null}
         </AlertDialogHeader>
+        {state.status === "confirming" && state.checkboxLabel !== null ? (
+          <label className="flex items-center gap-2 text-sm text-foreground">
+            <Checkbox onCheckedChange={(checked) => setConfirmDialogCheckbox(checked === true)} />
+            {state.checkboxLabel}
+          </label>
+        ) : null}
         <AlertDialogFooter>
           <AlertDialogClose render={<Button variant="outline" />}>
             <T>Cancel</T>

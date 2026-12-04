@@ -2091,6 +2091,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:cloud-credentials:remove-token",
       tag: WS_METHODS.cloudCredentialsRemoveToken,
     }),
+    cloudSessionsStart: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-sessions:start",
+      tag: WS_METHODS.cloudSessionsStart,
+    }),
     cloudSessionsList: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:cloud-sessions:list",
       tag: WS_METHODS.cloudSessionsList,

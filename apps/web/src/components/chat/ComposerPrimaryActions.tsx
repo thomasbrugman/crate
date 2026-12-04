@@ -55,6 +55,8 @@ interface ComposerPrimaryActionsProps {
   isSendBusy: boolean;
   /** A send is armed and waiting for its attachments to finish preparing or uploading. */
   isSendHeld?: boolean;
+  /** T25b: this draft is a cloud draft; the send starts its Box first. */
+  startsCloudBox?: boolean | undefined;
   sendDisabledReason: string | null;
   isEnvironmentUnavailable: boolean;
   isPreparingWorktree: boolean;
@@ -246,6 +248,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   voiceInputActive = false,
   isSendBusy,
   isSendHeld = false,
+  startsCloudBox = false,
   sendDisabledReason,
   isEnvironmentUnavailable,
   isPreparingWorktree,
@@ -429,11 +432,13 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
         : gt("Click to queue, {modifier}-click to steer", { modifier });
   const submitTooltip =
     submitStatus ??
-    (compactsBeforeSend
-      ? gt("Summarize {tokens} tokens of history, then send", { tokens: compactTokens })
-      : isRunning && !isEditingQueuedMessage && canSteer
-        ? dispatchTooltip
-        : submitLabel);
+    (startsCloudBox === true
+      ? gt("Starts a cloud box")
+      : compactsBeforeSend
+        ? gt("Summarize {tokens} tokens of history, then send", { tokens: compactTokens })
+        : isRunning && !isEditingQueuedMessage && canSteer
+          ? dispatchTooltip
+          : submitLabel);
 
   const isBusyOrHeld = isSendBusy || isSendHeld;
   const sendButton = (

@@ -142,6 +142,7 @@ import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNowMinute } from "../hooks/useNowMinute";
 import {
+  readEnvironment,
   useEnvironmentIdentities,
   useConnectedEnvironmentIds,
   useEnvironmentMachines,
@@ -156,7 +157,10 @@ import {
   useQuietThreadShells,
 } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
-import { primaryServerKeybindingsAtom } from "../state/server";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
+import { useAtomCommand } from "../state/use-atom-command";
+import { cloudBoxSessionIdFromTarget } from "../lib/cloudBoxTargets";
+import { confirmCloudBoxArchive, stopCloudBoxAfterArchive } from "../lib/cloudBoxArchive";
 import { environmentProjects } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
@@ -964,6 +968,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     archiveThread,
     deleteThread,
   } = useThreadActions();
+  const reopenCloudBox = useAtomCommand(serverEnvironment.cloudSessionsReopen, {
+    reportFailure: false,
+  });
+  const stopCloudBox = useAtomCommand(serverEnvironment.cloudSessionsStop, {
+    reportFailure: false,
+  });
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
@@ -1491,12 +1501,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     return mapping;
   })();
 
-  const navigateToThread = (threadRef: ScopedThreadRef) => {
+  const navigateToThread = async (threadRef: ScopedThreadRef) => {
     if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) {
       clearSelection();
     }
     if (isMobile) {
       setOpenMobile(false);
+    }
+    // T25b (design/T25b-web-cloud-box.md point 5): after a Host restart the gateway lost the
+    // Box's route, so a cloud thread reopens its Box before opening. The call is cheap when the
+    // route is still live. A Box that is gone opens anyway and shows the connection error, as
+    // for any unreachable environment.
+    const cloudBoxSessionId = cloudBoxSessionIdFromTarget(
+      readEnvironment(threadRef.environmentId)?.entry.target,
+    );
+    if (cloudBoxSessionId !== null && primaryEnvironmentId !== null) {
+      await reopenCloudBox({
+        environmentId: primaryEnvironmentId,
+        input: { sessionId: cloudBoxSessionId },
+      });
     }
     return router.navigate({
       to: "/$environmentId/$threadId",
@@ -2918,6 +2941,42 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             copyThreadIdToClipboard(thread.id, { threadId: thread.id });
             return;
           case "archive": {
+            // T25b (design/T25b-web-cloud-box.md point 6): the same cloud-Box archive confirm as
+            // the thread action menu; the Box keeps running and costing money until it is stopped.
+            const cloudBoxSessionId = cloudBoxSessionIdFromTarget(
+              readEnvironment(threadRef.environmentId)?.entry.target,
+            );
+            if (cloudBoxSessionId !== null && primaryEnvironmentId !== null) {
+              const plan = await confirmCloudBoxArchive(thread.title);
+              if (plan === "skip") return;
+              let didArchive = false;
+              const result = await archiveThread(threadRef, {
+                onArchived: () => {
+                  didArchive = true;
+                },
+              });
+              if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                const error = squashAtomCommandFailure(result);
+                toastManager.add(
+                  stackedThreadToast({
+                    type: "error",
+                    title: didArchive
+                      ? gt("Thread archived, but navigation failed")
+                      : gt("Failed to archive thread"),
+                    description: thrownErrorMessage(error, m) ?? gt("An error occurred."),
+                  }),
+                );
+                return;
+              }
+              if (plan === "archive-and-stop" && didArchive) {
+                await stopCloudBoxAfterArchive({
+                  primaryEnvironmentId,
+                  sessionId: cloudBoxSessionId,
+                  stopBox: stopCloudBox,
+                });
+              }
+              return;
+            }
             if (confirmThreadArchive) {
               const confirmed = await settlePromise(() =>
                 api.dialogs.confirm(gt('Archive thread "{title}"?', { title: thread.title })),

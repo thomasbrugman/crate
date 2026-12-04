@@ -62,6 +62,8 @@ export type CloudStartResult =
       readonly sessionId: string;
       readonly boxId: string;
       readonly startedAt: number;
+      /** Absolute path of the branch checkout in the Box; the client opens it as the project. */
+      readonly workdir: string;
     }
   /** The harness cannot run in a Box yet (SPEC addendum 5). */
   | { readonly kind: "harnessUnavailable"; readonly harness: string }
@@ -255,6 +257,7 @@ export async function startCloudSession(
   return {
     kind: "started",
     sessionId,
+    workdir: keyParts.workdir,
     // register() throws for a Box without an id, so this is always set here.
     boxId: box.id ?? "",
     startedAt: (deps.now ?? Date.now)(),

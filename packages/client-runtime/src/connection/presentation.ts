@@ -188,6 +188,7 @@ function mcpUrlFromBase(httpBaseUrl: string): string | null {
 export function connectionCatalogDisplayUrl(entry: ConnectionCatalogEntry): string | null {
   switch (entry.target._tag) {
     case "PrimaryConnectionTarget":
+    case "GatewayConnectionTarget":
       return entry.target.httpBaseUrl;
     case "RelayConnectionTarget":
       return null;

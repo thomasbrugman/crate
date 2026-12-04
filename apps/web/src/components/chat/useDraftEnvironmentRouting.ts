@@ -399,9 +399,27 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       loadBalancedEnvironmentId: null,
       branch: null,
       worktreePath: null,
+      cloudBox: false,
     });
   };
   const onAutoEnvironmentStable = useStableCallback(onAutoEnvironment);
+
+  // T25b: a cloud draft starts its Box on first send from the machine it shows; it never
+  // rebalances, so picking Cloud box pins the current machine like a manual pick does.
+  const onCloudBoxSelect = () => {
+    if (envLocked || !draftId || sendInFlightRef.current) return;
+    const draft = getDraftSession(draftId);
+    if (!draft || draft.promotedTo) return;
+    environmentChangeRef.current?.controller.abort();
+    environmentChangeRef.current = null;
+    setBusyEnvironmentChange(null);
+    setDraftThreadContext(draftId, {
+      cloudBox: true,
+      environmentSelection: "manual",
+      loadBalancedEnvironmentId: null,
+    });
+  };
+  const onCloudBoxSelectStable = useStableCallback(onCloudBoxSelect);
   const autoEnvironmentLabel = automaticEnvironment
     ? draftThread?.loadBalancedEnvironmentId
       ? gt("Auto balance")
@@ -510,6 +528,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           projectRef,
           environmentSelection: "manual",
           loadBalancedEnvironmentId: null,
+          cloudBox: false,
           ...workspace,
         });
       }
@@ -569,5 +588,6 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     isEnvironmentChanging,
     readPendingEnvironmentChange,
     onEnvironmentChangeStable,
+    onCloudBoxSelectStable,
   };
 }

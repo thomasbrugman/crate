@@ -26,6 +26,19 @@ export class BearerConnectionTarget extends Schema.TaggedClass<BearerConnectionT
   },
 ) {}
 
+/**
+ * T25b: a cloud Box behind the Host's gateway (`/box/<sessionId>/`). Same-origin cookie auth like
+ * the primary; the gateway adds the Box credential, so the client holds no Box secret.
+ */
+export class GatewayConnectionTarget extends Schema.TaggedClass<GatewayConnectionTarget>()(
+  "GatewayConnectionTarget",
+  {
+    ...ConnectionTargetBase,
+    httpBaseUrl: Schema.String,
+    wsBaseUrl: Schema.String,
+  },
+) {}
+
 export class RelayConnectionTarget extends Schema.TaggedClass<RelayConnectionTarget>()(
   "RelayConnectionTarget",
   {
@@ -44,6 +57,7 @@ export class SshConnectionTarget extends Schema.TaggedClass<SshConnectionTarget>
 export const ConnectionTarget = Schema.Union([
   PrimaryConnectionTarget,
   BearerConnectionTarget,
+  GatewayConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
 ]);
@@ -51,6 +65,7 @@ export type ConnectionTarget = typeof ConnectionTarget.Type;
 
 export const PersistedConnectionTarget = Schema.Union([
   BearerConnectionTarget,
+  GatewayConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
 ]);
