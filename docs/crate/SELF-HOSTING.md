@@ -50,7 +50,7 @@ crate uses **API keys only**, for every harness (Anthropic and OpenAI). It does 
 
 1. Create an Upstash account and a Box API key.
 2. Put the key in `UPSTASH_BOX_API_KEY` for the server process.
-3. Cost: Boxes bill while they run, and snapshots bill for storage until deleted. Idle destroy of session Boxes is off by default and not wired yet (`CRATE_IDLE_STOP_MINUTES` is read but needs the session integration, T7; the plan is a 30 minute default). crate deletes only the snapshot ids it recorded itself. Check your Upstash dashboard for anything you made by hand.
+3. Cost: Boxes bill while they run, and snapshots bill for storage until deleted. Idle destroy of session Boxes is inert until a busy probe exists (SPEC addendum 9): `CRATE_IDLE_STOP_MINUTES` is read, but without a probe it changes nothing and the server logs a line saying so at start. The hard age cap (`CRATE_IDLE_STOP_MAX_HOURS`, default 6 hours) does destroy old Boxes. crate deletes only the snapshot ids it recorded itself. Check your Upstash dashboard for anything you made by hand.
 
 ## Staying current with upstream
 
