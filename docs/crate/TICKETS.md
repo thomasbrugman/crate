@@ -152,6 +152,7 @@ Blocked by: T26. Done when: the docs match what works.
 ## T29. Subscription (OAuth) login for harnesses in Boxes
 
 Next priority after T24 to T27, before T28. Let the owner use his ChatGPT (Codex) subscription, and later Claude, from cloud sessions (SPEC addendum 14). Starts with a design and a terms check, not code: confirm what OpenAI and Anthropic allow for a self-hosted tool that signs a Box in on the owner's own account, then choose where the login lives (Host or Box), how refresh-token rotation is handled, and how the owner revokes it. Rules that hold already: never snapshot a Box that holds a login, never read or log the auth file, destroy the Box by recorded id after use. The Codex route to check first is `codex login --device-auth` (needs device-code sign-in enabled in the owner's ChatGPT security settings).
+Status: design and terms check written (design/T29-subscription-login.md), in review; code waits for the owner's decision on the terms position.
 Blocked by: T24, T25. Done when: the design is reviewed with the terms question answered or explicitly accepted by the owner, then a Codex session in a Box runs on the subscription login and a scan finds no auth file in any snapshot.
 
 ## T28. Box usage and cost next to token usage (optional)
