@@ -222,6 +222,8 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
   isEnvironmentUnavailable: boolean;
   hasSendableContent: boolean;
   canResume: boolean;
+  /** T25b: this draft is a cloud draft; the send starts its Box first. */
+  startsCloudBox?: boolean | undefined;
   preserveComposerFocusOnPointerDown?: boolean;
   isEditingQueuedMessage: boolean;
   onSubmitMessage: React.MouseEventHandler<HTMLButtonElement>;
@@ -253,6 +255,7 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
         isPreparingWorktree={props.isPreparingWorktree}
         hasSendableContent={props.hasSendableContent}
         canResume={props.canResume}
+        startsCloudBox={props.startsCloudBox}
         preserveComposerFocusOnPointerDown={props.preserveComposerFocusOnPointerDown ?? false}
         isEditingQueuedMessage={props.isEditingQueuedMessage}
         onSubmitMessage={props.onSubmitMessage}
