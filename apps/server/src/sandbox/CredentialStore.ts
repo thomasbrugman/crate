@@ -87,6 +87,7 @@ const TOKEN_INDEX_NAME = "crate-token-index";
 const TOKEN_ID_PATTERN = /^[a-z0-9]{8}$/;
 const LEGACY_ID_PREFIX = "repo:";
 const MAX_LABEL = 80;
+const MAX_VALUE = 4096;
 const MAX_SCOPE_REPOS = 200;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -205,6 +206,12 @@ export const make = Effect.gen(function* () {
       if (clean.length === 0) {
         return yield* new CredentialError({
           reason: "empty-value",
+          resource: `${entry.kind} ${entry.name}`,
+        });
+      }
+      if (clean.length > MAX_VALUE) {
+        return yield* new CredentialError({
+          reason: "invalid-value",
           resource: `${entry.kind} ${entry.name}`,
         });
       }
@@ -369,6 +376,8 @@ export const make = Effect.gen(function* () {
       const clean = value.trim();
       if (clean.length === 0)
         return yield* new CredentialError({ reason: "empty-value", resource: "token" });
+      if (clean.length > MAX_VALUE)
+        return yield* new CredentialError({ reason: "invalid-value", resource: "token" });
       if (CONTROL_CHARACTERS.test(clean))
         return yield* new CredentialError({ reason: "invalid-value", resource: "token" });
       if (id !== undefined && !TOKEN_ID_PATTERN.test(id)) {
