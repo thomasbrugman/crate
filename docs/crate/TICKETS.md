@@ -135,24 +135,25 @@ Blocked by: T4 (module done). Done when: keys can be added and removed in the UI
 ## T25. Start a thread in a cloud box
 
 "Cloud box" choice on the new-thread screen (SPEC addendum 5 to 7). Claude Code and Codex only. Missing key blocks the start with a link to Settings. No Environment snapshot: show the setup-prompt button. Server creates the session Box with injected secrets, registers it with the gateway (mount with the real session check, CSRF and origin checks from T20), records the Box id, and the UI connects as a remote environment.
-Status: split into T25a (server, 2 PRs), T25b (web) and T25c (setup button), see design/T25-cloud-thread.md. T25a PR 1 (start module, tests) merged; PR 2 (RPC and service) merged; PR 3 (gateway mount) in review. PR 4 (Box-server credential header) merged. T25b design note (design/T25b-web-cloud-box.md) in review.
+Status: split into T25a (server, 2 PRs), T25b (web) and T25c (setup button), see design/T25-cloud-thread.md. T25a PR 1 (start module, tests) merged; PR 2 (RPC and service) merged; PR 3 (gateway mount) merged. PR 4 (Box-server credential header) merged. T25b design note (design/T25b-web-cloud-box.md) merged; T25b code in review.
 Blocked by: T24, T16, T5. Done when: with the in-memory provider, a thread starts in a Box, runs a prompt and shows the result, and a missing key or missing snapshot shows the right message. The setup-prompt button runs the agent in a large Box and returns the t3.json Setup script change uncommitted (SPEC addendum 7); if the copy-back step grows, split it into its own ticket. The real-Box smoke test (SPEC addendum 13, Codex via the owner's ChatGPT device login, throwaway Box) runs once after T25 is merged, under the retro rules.
 
 ## T26. Running Boxes list, stop button and cap
 
 Running-Boxes list in the Cloud box category (SPEC addendum 8, 9). Lists only recorded Boxes. Stop asks first and deletes the Box by id, then verifies it is gone. Configurable cap on running Boxes (default 5), checked at session start with a clear message. Configurable warning at 4 or more running Boxes, at most once per hour. List survives a crate restart (recorded ids, "unknown status" if the provider is unreachable). Also wire the reopen path from SPEC addendum 11: health check and restart of the Box's crate server with secrets re-injected.
-Status: split into T26a (server list, stop, cap, warning), T26b (web list and stop button) and T26c (reopen path), see design/T26-running-boxes.md. T26a (server) merged; T26b (web list and stop button) merged; T26c (reopen) design merged; code in review.
+Status: split into T26a (server list, stop, cap, warning), T26b (web list and stop button) and T26c (reopen path), see design/T26-running-boxes.md. T26a (server) merged; T26b (web list and stop button) merged; T26c (reopen) merged.
 Blocked by: T25. Done when: the list matches the registry, stop removes a Box and its record, and a start over the cap is refused with a message.
 
 ## T26d. Schedule the Box age-cap sweep
 
 `BoxLifecycle.idleSweep` (hard age cap, default 6 h, and opt-in idle destroy) is never called, so no Box stops on its own. Call it from the server layer on a timer (every few minutes), destroying only recorded ids, logging failures and retrying, with the hard age cap on by default. Must land before T25c makes starts live.
-Status: in review (serverRuntimeStartup forks `boxIdleSweepLoop`, 5-minute interval).
+Status: merged (serverRuntimeStartup forks `boxIdleSweepLoop`, 5-minute interval).
 Blocked by: T26a. Done when: a recorded Box older than the cap is destroyed and unrecorded by the sweep in a test with a fake clock, a failed destroy is retried on the next run, and a Box inside the cap is untouched.
 
 ## T26e. Drop the gateway entry when the sweep destroys a Box
 
 The T26d sweep destroys an aged Box by recorded id, but the Box's gateway entry (`/box/<sessionId>/`) stays registered until the Host restarts. Remove the gateway entry in the same destroy path so a swept Box stops answering. Small; must land before T25c makes starts live.
+Status: open (ticket written after the T26d review).
 Blocked by: T26d. Done when: a sweep destroy also drops the gateway entry in a test, and a refused destroy leaves the entry in place.
 
 ## T26f. Wire isBusy for the idle destroy, or document it as inert

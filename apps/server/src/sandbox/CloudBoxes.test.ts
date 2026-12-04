@@ -50,7 +50,7 @@ const makeFakeStart = () => {
       preview: () => box.preview(BOX_SERVER_PORT),
       headers: { [BOX_CREDENTIAL_HEADER]: credential },
     });
-    return { kind: "started", sessionId, boxId: box.id ?? "", startedAt: 1 };
+    return { kind: "started", sessionId, workdir: "/workspace/repo", boxId: box.id ?? "", startedAt: 1 };
   };
   return { impl, calls };
 };
