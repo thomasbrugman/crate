@@ -66,6 +66,12 @@ export class CloudSessions extends Context.Service<
     ) => Effect.Effect<CloudSessionReopenResult, CloudSessionError>;
     /** The gateway's lookup: only Boxes this server started. */
     readonly resolveBox: (sessionId: string) => GatewayBox | undefined;
+    /**
+     * T26e: the sweep destroyed this Box, so its gateway entry goes too; without this a swept
+     * Box keeps answering until the Host restarts. The Box record is already gone by then
+     * (a failed destroy keeps the record and never reaches here). Touches nothing else.
+     */
+    readonly dropGatewayEntry: (sessionId: string) => void;
   }
 >()("t3/sandbox/CloudSessions") {}
 
@@ -496,7 +502,14 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
     );
   };
 
-  return CloudSessions.of({ start, list, stop, reopen, resolveBox: (id) => boxes.get(id) });
+  return CloudSessions.of({
+    start,
+    list,
+    stop,
+    reopen,
+    resolveBox: (id) => boxes.get(id),
+    dropGatewayEntry: (id) => void boxes.delete(id),
+  });
 });
 
 export const layer = Layer.effect(CloudSessions, make());

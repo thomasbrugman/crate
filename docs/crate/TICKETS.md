@@ -153,7 +153,7 @@ Blocked by: T26a. Done when: a recorded Box older than the cap is destroyed and 
 ## T26e. Drop the gateway entry when the sweep destroys a Box
 
 The T26d sweep destroys an aged Box by recorded id, but the Box's gateway entry (`/box/<sessionId>/`) stays registered until the Host restarts. Remove the gateway entry in the same destroy path so a swept Box stops answering. Small; must land before T25c makes starts live.
-Status: open (ticket written after the T26d review).
+Status: in review (sweep loop takes an onDestroyed callback; serverRuntimeStartup wires it to CloudSessions.dropGatewayEntry).
 Blocked by: T26d. Done when: a sweep destroy also drops the gateway entry in a test, and a refused destroy leaves the entry in place.
 
 ## T26f. Wire isBusy for the idle destroy, or document it as inert
