@@ -5,15 +5,18 @@ import { join } from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import type * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
+import { BOX_SERVER_PORT, startServerInBox } from "./BoxEnvironment.ts";
 import * as CloudSessions from "./CloudSessions.ts";
+import { BOX_CREDENTIAL_HEADER, type startCloudSession } from "./CloudSessionStart.ts";
 import * as CredentialStore from "./CredentialStore.ts";
-import type { startCloudSession } from "./CloudSessionStart.ts";
 import type { CrateSandboxProvider } from "./SandboxProvider.ts";
 import { makeMemoryProvider } from "./SandboxProvider.ts";
 import { createSandboxRuntime } from "./SandboxRuntime.ts";
@@ -33,7 +36,20 @@ const makeFakeStart = () => {
     const box = await deps.provider.create();
     n += 1;
     const sessionId = `cs_${String(n).padStart(24, "0")}`;
-    await deps.lifecycle.register(sessionId, box, { repo: request.repo, branch: request.branch });
+    const credential = await deps.credentialFor(sessionId);
+    await deps.lifecycle.register(sessionId, box, {
+      repo: request.repo,
+      branch: request.branch,
+      server: {
+        command: "crate serve",
+        cwd: "/workspace/repo",
+        env: { GIT_TERMINAL_PROMPT: "0" },
+      },
+    });
+    deps.gateway.add(sessionId, {
+      preview: () => box.preview(BOX_SERVER_PORT),
+      headers: { [BOX_CREDENTIAL_HEADER]: credential },
+    });
     return { kind: "started", sessionId, boxId: box.id ?? "", startedAt: 1 };
   };
   return { impl, calls };
@@ -46,6 +62,13 @@ const withBoxes = <A, E, R>(
   body: (context: {
     service: CloudSessions.CloudSessions["Service"];
     runtime: NonNullable<ReturnType<typeof createSandboxRuntime>>;
+    /**
+     * A fresh service over the SAME state and secret store, with an empty gateway registry:
+     * what a Host restart looks like to the reopen path (T26c).
+     */
+    restartService: (
+      extra?: Partial<CloudSessions.CloudSessionsOptions>,
+    ) => Effect.Effect<CloudSessions.CloudSessions["Service"], never, Scope.Scope>;
   }) => Effect.Effect<A, E, R>,
 ) =>
   Effect.gen(function* () {
@@ -59,20 +82,31 @@ const withBoxes = <A, E, R>(
       provider: options.provider ?? makeMemoryProvider(),
     });
     assert.ok(runtime);
-    const layer = Layer.effect(
-      CloudSessions.CloudSessions,
-      CloudSessions.make({ ...options, runtime, serverCommand: "crate serve" }),
-    ).pipe(
-      Layer.provideMerge(CredentialStore.layer),
-      Layer.provideMerge(ServerSecretStore.layer),
-      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "crate-cloudboxes-" })),
-      Layer.provideMerge(platform()),
-    );
-    const context = yield* Layer.build(layer);
+    // One config for every build in this test, so the host key in the secret store is shared.
+    const configLayer = ServerConfig.layerTest(process.cwd(), join(dir, "config"));
+    const buildService = (extra?: Partial<CloudSessions.CloudSessionsOptions>) =>
+      Layer.build(
+        Layer.effect(
+          CloudSessions.CloudSessions,
+          CloudSessions.make({ ...options, ...extra, runtime, serverCommand: "crate serve" }),
+        ).pipe(
+          Layer.provideMerge(CredentialStore.layer),
+          Layer.provideMerge(ServerSecretStore.layer),
+          Layer.provideMerge(configLayer),
+          Layer.provideMerge(platform()),
+        ),
+      );
+    const context = yield* buildService();
     const service = yield* CloudSessions.CloudSessions.pipe(Effect.provideContext(context));
     const store = yield* CredentialStore.CredentialStore.pipe(Effect.provideContext(context));
     yield* store.setProviderKey("anthropic", KEY);
-    return yield* body({ service, runtime });
+    const restartService = (extra?: Partial<CloudSessions.CloudSessionsOptions>) =>
+      Effect.gen(function* () {
+        // A rebuild failure is a broken test setup, not a service answer: die, don't fail.
+        const rebuilt = yield* buildService(extra).pipe(Effect.orDie);
+        return yield* CloudSessions.CloudSessions.pipe(Effect.provideContext(rebuilt));
+      });
+    return yield* body({ service, runtime, restartService });
   }).pipe(Effect.scoped);
 
 it.effect("lists nothing, with the cap and warning level, when no Box is recorded", () =>
@@ -362,5 +396,269 @@ it.effect("stop and list touch nothing without a Box key", () =>
     const service = yield* CloudSessions.CloudSessions.pipe(Effect.provideContext(context));
     assert.deepStrictEqual(yield* service.list, { boxes: [], cap: 5, warnAt: 4 });
     assert.deepStrictEqual(yield* service.stop({ sessionId: "cs_x" }), { kind: "notFound" });
+    assert.deepStrictEqual(yield* service.reopen({ sessionId: "cs_x" }), { kind: "notFound" });
   }).pipe(Effect.scoped),
 );
+
+it.effect("reopen answers notFound for an unknown session and touches nothing", () =>
+  withBoxes({}, ({ service }) =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* service.reopen({ sessionId: "cs_nope" }), {
+        kind: "notFound",
+      });
+    }),
+  ),
+);
+
+it.effect("reopen re-registers a healthy Box on the gateway and starts nothing", () => {
+  const fake = makeFakeStart();
+  let restarts = 0;
+  const restartServerInBox: typeof startServerInBox = async () => {
+    restarts += 1;
+    throw new Error("must not restart a healthy box");
+  };
+  return withBoxes(
+    { startImpl: fake.impl, probeBox: async () => true, restartServerInBox },
+    ({ service, restartService }) =>
+      Effect.gen(function* () {
+        const started = yield* service.start(REQUEST);
+        assert.strictEqual(started.kind, "started");
+        if (started.kind !== "started") return;
+        // A Host restart: a fresh service over the same state has an empty gateway registry.
+        const reopened = yield* restartService();
+        assert.strictEqual(reopened.resolveBox(started.sessionId), undefined);
+        assert.deepStrictEqual(yield* reopened.reopen({ sessionId: started.sessionId }), {
+          kind: "ready",
+          restarted: false,
+        });
+        assert.strictEqual(restarts, 0);
+        const entry = reopened.resolveBox(started.sessionId);
+        assert.ok(entry);
+        assert.ok((yield* Effect.promise(() => entry.preview())).url.length > 0);
+      }),
+  );
+});
+
+it.effect("derives the same credential after a restart, from the persisted host key", () => {
+  const fake = makeFakeStart();
+  const probed: string[] = [];
+  return withBoxes(
+    {
+      startImpl: fake.impl,
+      probeBox: async (_box, credential) => {
+        probed.push(credential);
+        return true;
+      },
+    },
+    ({ service, restartService }) =>
+      Effect.gen(function* () {
+        const started = yield* service.start(REQUEST);
+        assert.strictEqual(started.kind, "started");
+        if (started.kind !== "started") return;
+        const atStart = service.resolveBox(started.sessionId)?.headers?.[BOX_CREDENTIAL_HEADER];
+        assert.ok(atStart);
+        const reopened = yield* restartService();
+        assert.deepStrictEqual(yield* reopened.reopen({ sessionId: started.sessionId }), {
+          kind: "ready",
+          restarted: false,
+        });
+        assert.deepStrictEqual(probed, [atStart]);
+      }),
+  );
+});
+
+it.effect("reopen restarts a dead server in place, once, with the recorded spec", () => {
+  const fake = makeFakeStart();
+  let healthy = false;
+  const restarts: Array<{
+    serverCommand: string;
+    cwd?: string | undefined;
+    env?: Record<string, string> | undefined;
+  }> = [];
+  const restartServerInBox: typeof startServerInBox = async (_box, options) => {
+    restarts.push(options);
+    healthy = true;
+    return {
+      preview: { url: "https://preview.example", headers: {} },
+      logs: async () => "",
+      stop: async () => undefined,
+    };
+  };
+  return withBoxes(
+    { startImpl: fake.impl, probeBox: async () => healthy, restartServerInBox },
+    ({ service, restartService }) =>
+      Effect.gen(function* () {
+        const started = yield* service.start(REQUEST);
+        assert.strictEqual(started.kind, "started");
+        if (started.kind !== "started") return;
+        const reopened = yield* restartService();
+        assert.deepStrictEqual(yield* reopened.reopen({ sessionId: started.sessionId }), {
+          kind: "ready",
+          restarted: true,
+        });
+        // The recorded spec, not a fresh lookup: same command, same cwd, same non-secret env.
+        assert.deepStrictEqual(restarts, [
+          {
+            serverCommand: "crate serve",
+            cwd: "/workspace/repo",
+            env: { GIT_TERMINAL_PROMPT: "0" },
+          },
+        ]);
+        assert.ok(reopened.resolveBox(started.sessionId));
+      }),
+  );
+});
+
+it.effect("two concurrent reopens of a dead Box start the server once", () => {
+  const fake = makeFakeStart();
+  let healthy = false;
+  let restarts = 0;
+  const restartServerInBox: typeof startServerInBox = async () => {
+    restarts += 1;
+    // Slow enough that the second reopen arrives while this one is still running.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    healthy = true;
+    return {
+      preview: { url: "https://preview.example", headers: {} },
+      logs: async () => "",
+      stop: async () => undefined,
+    };
+  };
+  return withBoxes(
+    { startImpl: fake.impl, probeBox: async () => healthy, restartServerInBox },
+    ({ service, restartService }) =>
+      Effect.gen(function* () {
+        const started = yield* service.start(REQUEST);
+        assert.strictEqual(started.kind, "started");
+        if (started.kind !== "started") return;
+        const reopened = yield* restartService();
+        const results = yield* Effect.all(
+          [
+            reopened.reopen({ sessionId: started.sessionId }),
+            reopened.reopen({ sessionId: started.sessionId }),
+          ],
+          { concurrency: 2 },
+        );
+        assert.deepStrictEqual(results, [
+          { kind: "ready", restarted: true },
+          { kind: "ready", restarted: true },
+        ]);
+        assert.strictEqual(restarts, 1);
+      }),
+  );
+});
+
+it.effect("reopen drops the record of a Box the provider no longer has", () => {
+  const fake = makeFakeStart();
+  return withBoxes({ startImpl: fake.impl }, ({ service, runtime }) =>
+    Effect.gen(function* () {
+      const started = yield* service.start(REQUEST);
+      assert.strictEqual(started.kind, "started");
+      if (started.kind !== "started") return;
+      const box = yield* Effect.promise(() => runtime.provider.connect!(started.boxId));
+      yield* Effect.promise(() => box.destroy());
+      assert.deepStrictEqual(yield* service.reopen({ sessionId: started.sessionId }), {
+        kind: "gone",
+      });
+      assert.deepStrictEqual((yield* service.list).boxes, []);
+      assert.strictEqual(service.resolveBox(started.sessionId), undefined);
+    }),
+  );
+});
+
+it.effect("reopen keeps the record when the provider cannot be reached", () => {
+  const fake = makeFakeStart();
+  const memory = makeMemoryProvider();
+  let reachable = true;
+  const provider: CrateSandboxProvider = {
+    ...memory,
+    connect: (id, options) =>
+      reachable ? memory.connect!(id, options) : Promise.reject(new Error("network down")),
+  };
+  return withBoxes({ startImpl: fake.impl, provider }, ({ service }) =>
+    Effect.gen(function* () {
+      const started = yield* service.start(REQUEST);
+      assert.strictEqual(started.kind, "started");
+      if (started.kind !== "started") return;
+      reachable = false;
+      assert.deepStrictEqual(yield* service.reopen({ sessionId: started.sessionId }), {
+        kind: "unreachable",
+      });
+      assert.strictEqual((yield* service.list).boxes.length, 1);
+    }),
+  );
+});
+
+it.effect("reopen keeps the record and the Box when the server stays unhealthy", () => {
+  const fake = makeFakeStart();
+  let restarts = 0;
+  const restartServerInBox: typeof startServerInBox = async () => {
+    restarts += 1;
+    return {
+      preview: { url: "https://preview.example", headers: {} },
+      logs: async () => "",
+      stop: async () => undefined,
+    };
+  };
+  return withBoxes(
+    { startImpl: fake.impl, probeBox: async () => false, restartServerInBox },
+    ({ service, runtime }) =>
+      Effect.gen(function* () {
+        const started = yield* service.start(REQUEST);
+        assert.strictEqual(started.kind, "started");
+        if (started.kind !== "started") return;
+        assert.deepStrictEqual(yield* service.reopen({ sessionId: started.sessionId }), {
+          kind: "unhealthy",
+        });
+        assert.strictEqual(restarts, 1);
+        assert.strictEqual((yield* service.list).boxes.length, 1);
+        // The Box is left running: stopping it is the owner's call.
+        const alive = yield* Effect.promise(() =>
+          runtime.provider.connect!(started.boxId).then(
+            () => true,
+            () => false,
+          ),
+        );
+        assert.isTrue(alive);
+      }),
+  );
+});
+
+it.effect("a reopen failure carries no credential in the answer or the log", () => {
+  const fake = makeFakeStart();
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  let presented = "";
+  return withBoxes(
+    {
+      startImpl: fake.impl,
+      probeBox: async (_box, credential) => {
+        presented = credential;
+        throw new Error(`probe broke over ${credential}`);
+      },
+    },
+    ({ service }) =>
+      Effect.gen(function* () {
+        const started = yield* service.start(REQUEST);
+        assert.strictEqual(started.kind, "started");
+        if (started.kind !== "started") return;
+        const failure = yield* Effect.flip(service.reopen({ sessionId: started.sessionId }));
+        assert.strictEqual(failure.reason, "reopen-failed");
+        assert.ok(presented.length > 0);
+        const logged = [...log.mock.calls, ...warn.mock.calls, ...error.mock.calls]
+          .flat()
+          .join(" ");
+        assert.isFalse(logged.includes(presented));
+        assert.isFalse(failure.message.includes(presented));
+      }),
+  ).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        log.mockRestore();
+        warn.mockRestore();
+        error.mockRestore();
+      }),
+    ),
+  );
+});

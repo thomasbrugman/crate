@@ -2103,6 +2103,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:cloud-sessions:stop",
       tag: WS_METHODS.cloudSessionsStop,
     }),
+    cloudSessionsReopen: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-sessions:reopen",
+      tag: WS_METHODS.cloudSessionsReopen,
+    }),
     listTextGeneratorModels: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:list-text-generator-models",
       tag: WS_METHODS.serverListTextGeneratorModels,

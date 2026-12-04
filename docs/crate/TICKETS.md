@@ -141,7 +141,7 @@ Blocked by: T24, T16, T5. Done when: with the in-memory provider, a thread start
 ## T26. Running Boxes list, stop button and cap
 
 Running-Boxes list in the Cloud box category (SPEC addendum 8, 9). Lists only recorded Boxes. Stop asks first and deletes the Box by id, then verifies it is gone. Configurable cap on running Boxes (default 5), checked at session start with a clear message. Configurable warning at 4 or more running Boxes, at most once per hour. List survives a crate restart (recorded ids, "unknown status" if the provider is unreachable). Also wire the reopen path from SPEC addendum 11: health check and restart of the Box's crate server with secrets re-injected.
-Status: split into T26a (server list, stop, cap, warning), T26b (web list and stop button) and T26c (reopen path), see design/T26-running-boxes.md. T26a (server) merged; T26b (web list and stop button) merged; T26c (reopen) design in review (docs only), code to follow.
+Status: split into T26a (server list, stop, cap, warning), T26b (web list and stop button) and T26c (reopen path), see design/T26-running-boxes.md. T26a (server) merged; T26b (web list and stop button) merged; T26c (reopen) design merged; code in review.
 Blocked by: T25. Done when: the list matches the registry, stop removes a Box and its record, and a start over the cap is refused with a message.
 
 ## T26d. Schedule the Box age-cap sweep

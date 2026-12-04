@@ -1,4 +1,4 @@
-// @effect-diagnostics globalConsole:off globalTimers:off
+// @effect-diagnostics globalConsole:off globalTimers:off globalFetch:off
 /**
  * Ticket T25a (2/2): the server's cloud session service (design/T25-cloud-thread.md).
  *
@@ -6,6 +6,10 @@
  * `cloudSessions.start` RPC through `startCloudSession`. Without UPSTASH_BOX_API_KEY nothing here
  * touches the network and the answer is `notConfigured`. The registry of started Boxes the gateway
  * resolves ids against lives here; mounting the gateway is the next PR.
+ *
+ * Ticket T26c adds `cloudSessions.reopen` (design/T26-running-boxes.md): after a Host restart the
+ * gateway registry is empty, so a recorded Box is re-registered when its server answers the
+ * derived credential, and its server is started again in place when it does not.
  */
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
@@ -17,17 +21,27 @@ import { CloudSessionError } from "@t3tools/contracts";
 import type {
   CloudBoxList,
   CloudBoxSummary,
+  CloudSessionReopenInput,
+  CloudSessionReopenResult,
   CloudSessionStartInput,
   CloudSessionStartResult,
   CloudSessionStopInput,
   CloudSessionStopResult,
 } from "@t3tools/contracts";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
-import type { GatewayBox } from "./BoxGateway.ts";
-import { startCloudSession, type CloudSessionStartDeps } from "./CloudSessionStart.ts";
+import { BOX_SERVER_PORT, startServerInBox } from "./BoxEnvironment.ts";
+import { buildUpstreamUrl, type GatewayBox } from "./BoxGateway.ts";
+import {
+  BOX_CREDENTIAL_HEADER,
+  deriveBoxCredential,
+  startCloudSession,
+  type CloudSessionStartDeps,
+} from "./CloudSessionStart.ts";
 import { isNotFound, type BoxRecord } from "./BoxLifecycle.ts";
 import { CredentialStore, isValidRepo, type CredentialError } from "./CredentialStore.ts";
+import type { CrateBox } from "./SandboxProvider.ts";
 import { sharedSandboxRuntime, type SandboxRuntime } from "./SandboxRuntime.ts";
 import { isSafeBranchName } from "./SessionStart.ts";
 
@@ -43,6 +57,13 @@ export class CloudSessions extends Context.Service<
     readonly stop: (
       input: CloudSessionStopInput,
     ) => Effect.Effect<CloudSessionStopResult, CloudSessionError>;
+    /**
+     * T26c: bring a recorded Box back after a Host restart. Single-flight per session id: a
+     * second reopen for a Box already being reopened waits for the first and returns its answer.
+     */
+    readonly reopen: (
+      input: CloudSessionReopenInput,
+    ) => Effect.Effect<CloudSessionReopenResult, CloudSessionError>;
     /** The gateway's lookup: only Boxes this server started. */
     readonly resolveBox: (sessionId: string) => GatewayBox | undefined;
   }
@@ -64,6 +85,10 @@ const DEFAULT_CAP = 5;
 const DEFAULT_WARN_AT = 4;
 const WARN_INTERVAL_MS = 60 * 60 * 1000;
 const STATUS_TIMEOUT_MS = 5_000;
+/** The reopen health check gets the same 5 s the status probe gets (design/T26-running-boxes.md). */
+const HEALTH_TIMEOUT_MS = 5_000;
+/** Name of the host key in the server secret store (created on first use, 32 random bytes). */
+const BOX_HOST_KEY_SECRET = "crate-box-credential-host-key";
 
 const positiveInt = (value: string | undefined): number | undefined => {
   const n = Number((value ?? "").trim());
@@ -83,10 +108,50 @@ export interface CloudSessionsOptions {
   /** Tests pass a runtime built on the in-memory provider. */
   readonly runtime?: SandboxRuntime | undefined;
   readonly serverCommand?: string | undefined;
+  /**
+   * T26c: the reopen health check. Answers true when the Box's crate server answers an
+   * authenticated request with the derived credential. Tests inject it; the default does an
+   * authenticated GET of /api/auth/session through the preview URL.
+   */
+  readonly probeBox?: ((box: CrateBox, credential: string) => Promise<boolean>) | undefined;
+  /** T26c: tests replace the in-place server restart to count it without a real process. */
+  readonly restartServerInBox?: typeof startServerInBox | undefined;
 }
+
+/**
+ * The default reopen probe (T26c): an authenticated GET of the session state. The Box's crate
+ * server answers `authenticated: true` only for the credential in its creation-time environment,
+ * so a host-key rotation shows up as unhealthy, never as a silent success. Any failure (server
+ * down, timeout, bad status, no JSON) is simply "not answering".
+ */
+const probeBoxServer = async (
+  box: CrateBox,
+  credential: string,
+  timeoutMs: number,
+): Promise<boolean> => {
+  try {
+    const preview = await box.preview(BOX_SERVER_PORT);
+    const url = buildUpstreamUrl(preview.url, "/api/auth/session");
+    if (!url) return false;
+    const response = await fetch(url, {
+      headers: { ...preview.headers, [BOX_CREDENTIAL_HEADER]: credential },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok) return false;
+    const body: unknown = await response.json();
+    return (
+      typeof body === "object" &&
+      body !== null &&
+      (body as { authenticated?: unknown }).authenticated === true
+    );
+  } catch {
+    return false;
+  }
+};
 
 export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSessionsOptions = {}) {
   const store = yield* CredentialStore;
+  const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const config = yield* ServerConfig.ServerConfig;
   const env = yield* Config.all({
     UPSTASH_BOX_API_KEY: Config.String("UPSTASH_BOX_API_KEY").pipe(Config.withDefault("")),
@@ -109,6 +174,21 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
   let lastWarnAt: number | undefined;
   const boxes = new Map<string, GatewayBox>();
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
+
+  // T26c: the host key is created on first use and never leaves the secret store. Memoized; a
+  // failed read is not cached, so the next start or reopen tries again.
+  let hostKeyPromise: Promise<Uint8Array> | undefined;
+  const hostKey = (): Promise<Uint8Array> => {
+    hostKeyPromise ??= runPromise(secretStore.getOrCreateRandom(BOX_HOST_KEY_SECRET, 32)).catch(
+      (cause: unknown) => {
+        hostKeyPromise = undefined;
+        throw cause;
+      },
+    );
+    return hostKeyPromise;
+  };
+  const credentialFor = async (sessionId: string): Promise<string> =>
+    deriveBoxCredential(await hostKey(), sessionId);
 
   // The store's failure is handed to the start module as a plain rejection, not wrapped in the
   // runtime's own failure type, so `missingKey` is an answer and never a thrown error.
@@ -151,6 +231,7 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
               remove: (id) => void boxes.delete(id),
             },
             sessionSecrets,
+            credentialFor,
             resolveKeyParts: unresolvableKeyParts,
             serverCommand: serverCommand === "" ? undefined : serverCommand,
           },
@@ -306,7 +387,116 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
     );
   };
 
-  return CloudSessions.of({ start, list, stop, resolveBox: (id) => boxes.get(id) });
+  /** One reconnect attempt with the same timeout the status probe gets. */
+  const connectRecorded = async (
+    active: SandboxRuntime,
+    record: BoxRecord,
+  ): Promise<{ kind: "connected"; box: CrateBox } | { kind: "gone" } | { kind: "unreachable" }> => {
+    const connect = active.provider.connect;
+    if (!connect) return { kind: "unreachable" };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return await Promise.race([
+      connect.call(active.provider, record.boxId).then(
+        (box) => ({ kind: "connected" as const, box }),
+        (cause: unknown): { kind: "gone" } | { kind: "unreachable" } =>
+          isNotFound(cause) ? { kind: "gone" } : { kind: "unreachable" },
+      ),
+      new Promise<{ kind: "unreachable" }>((resolve) => {
+        timer = setTimeout(() => resolve({ kind: "unreachable" }), statusTimeoutMs);
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  };
+
+  const probe =
+    options.probeBox ??
+    ((box: CrateBox, credential: string) => probeBoxServer(box, credential, HEALTH_TIMEOUT_MS));
+  const restart = options.restartServerInBox ?? startServerInBox;
+
+  /** T26c reopen, design/T26-running-boxes.md. Never logs the credential or a secret. */
+  const reopenOnce = async (
+    active: SandboxRuntime,
+    sessionId: string,
+  ): Promise<CloudSessionReopenResult> => {
+    const record = (await active.lifecycle.list()).find((item) => item.sessionId === sessionId);
+    if (!record) return { kind: "notFound" };
+    const connected = await connectRecorded(active, record);
+    if (connected.kind === "gone") {
+      // Only a not-found answer proves the Box is gone: drop the record and the gateway entry.
+      await active.lifecycle.drop(sessionId);
+      boxes.delete(sessionId);
+      return { kind: "gone" };
+    }
+    if (connected.kind === "unreachable") return { kind: "unreachable" };
+    const box = connected.box;
+    const credential = await credentialFor(sessionId);
+    const markRunning = async () => {
+      await active.lifecycle.markState(sessionId, "running");
+      await active.lifecycle.touch(sessionId);
+    };
+    const addGateway = () =>
+      boxes.set(sessionId, {
+        preview: () => box.preview(BOX_SERVER_PORT),
+        headers: { [BOX_CREDENTIAL_HEADER]: credential },
+      });
+    if (await probe(box, credential)) {
+      // The server is alive: re-register the gateway entry (empty after a Host restart). A
+      // running turn is not touched.
+      addGateway();
+      await markRunning();
+      return { kind: "ready", restarted: false };
+    }
+    // The server died (provider pause, crash): start it again in the same Box with the recorded
+    // spec. Secrets are not sent again; the Box keeps its creation-time environment. A record
+    // from before T26c has no spec and cannot be restarted.
+    const spec = record.server;
+    if (!spec) return { kind: "unhealthy" };
+    try {
+      // The returned handle is dropped on purpose: the process belongs to the Box, not the host.
+      await restart(box, {
+        serverCommand: spec.command,
+        cwd: spec.cwd,
+        ...(spec.env ? { env: spec.env } : {}),
+      });
+    } catch {
+      return { kind: "unhealthy" };
+    }
+    if (!(await probe(box, credential))) return { kind: "unhealthy" };
+    addGateway();
+    await markRunning();
+    return { kind: "ready", restarted: true };
+  };
+
+  // Single-flight per session id: two racing reopens of a dead Box would otherwise both start
+  // the server.
+  const reopenInFlight = new Map<string, Promise<CloudSessionReopenResult>>();
+
+  const reopen: (typeof CloudSessions)["Service"]["reopen"] = (input) => {
+    if (runtime === undefined) return Effect.succeed({ kind: "notFound" });
+    const active = runtime;
+    return Effect.tryPromise({
+      try: () => {
+        const existing = reopenInFlight.get(input.sessionId);
+        if (existing) return existing;
+        const promise = reopenOnce(active, input.sessionId);
+        reopenInFlight.set(input.sessionId, promise);
+        promise.then(
+          () => reopenInFlight.delete(input.sessionId),
+          () => reopenInFlight.delete(input.sessionId),
+        );
+        return promise;
+      },
+      catch: (cause): StartFailure => ({ errorName: errorNameOf(cause) }),
+    }).pipe(
+      Effect.tapError((failure) =>
+        Effect.logWarning("Cloud box reopen failed", { error: failure.errorName }),
+      ),
+      Effect.mapError(() => new CloudSessionError({ reason: "reopen-failed" })),
+    );
+  };
+
+  return CloudSessions.of({ start, list, stop, reopen, resolveBox: (id) => boxes.get(id) });
 });
 
 export const layer = Layer.effect(CloudSessions, make());

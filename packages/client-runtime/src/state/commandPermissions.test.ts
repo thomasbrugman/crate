@@ -189,6 +189,7 @@ describe("command permissions", () => {
     WS_METHODS.cloudCredentialsRemoveToken,
     WS_METHODS.cloudSessionsList,
     WS_METHODS.cloudSessionsStop,
+    WS_METHODS.cloudSessionsReopen,
   ])("requires the destination settings grant for %s", (method) =>
     Effect.gen(function* () {
       const registry = yield* setup;
