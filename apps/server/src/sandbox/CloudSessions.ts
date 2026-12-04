@@ -240,7 +240,12 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
             };
           },
           catch: (cause): StartFailure => ({ errorName: errorNameOf(cause) }),
-        }).pipe(Effect.mapError(() => new CloudSessionError({ reason: "list-failed" })));
+        }).pipe(
+          Effect.tapError((failure) =>
+            Effect.logWarning("Cloud box list failed", { error: failure.errorName }),
+          ),
+          Effect.mapError(() => new CloudSessionError({ reason: "list-failed" })),
+        );
 
   const stop: (typeof CloudSessions)["Service"]["stop"] = (input) => {
     if (runtime === undefined) return Effect.succeed({ kind: "notFound" });
@@ -251,16 +256,40 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
         );
         if (!record) return { kind: "notFound" };
         // Destroys through the recorded id only; an id the provider no longer has counts as gone.
-        await runtime.lifecycle.stop(record.sessionId);
+        const gatewayEntry = boxes.get(record.sessionId);
+        if (!(await runtime.lifecycle.stop(record.sessionId))) return { kind: "notFound" };
         boxes.delete(record.sessionId);
-        // Verified, not assumed: the provider must no longer answer for the id.
+        // Verified, not assumed: the provider must no longer answer for the id. A Box that still
+        // answers, or whose answer never comes, goes back on the books so it stays listed,
+        // counted and stoppable, because it may still hold keys.
         const connect = runtime.provider.connect;
         if (connect) {
-          const stillThere = await connect.call(runtime.provider, record.boxId).then(
-            () => true,
-            () => false,
-          );
-          if (stillThere) throw new Error("the provider still has the box");
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const answer = await Promise.race([
+            connect.call(runtime.provider, record.boxId).then(
+              (box) => ({ kind: "answered" as const, box }),
+              () => ({ kind: "gone" as const }),
+            ),
+            new Promise<{ kind: "timeout" }>((resolve) => {
+              timer = setTimeout(() => resolve({ kind: "timeout" }), statusTimeoutMs);
+            }),
+          ]).finally(() => {
+            if (timer) clearTimeout(timer);
+          });
+          if (answer.kind !== "gone") {
+            if (answer.kind === "answered") {
+              await runtime.lifecycle.register(record.sessionId, answer.box, {
+                repo: record.repo,
+                branch: record.branch,
+              });
+            }
+            if (gatewayEntry) boxes.set(record.sessionId, gatewayEntry);
+            throw new Error(
+              answer.kind === "answered"
+                ? "the provider still has the box"
+                : "could not confirm the box is gone",
+            );
+          }
         }
         return { kind: "stopped" };
       },

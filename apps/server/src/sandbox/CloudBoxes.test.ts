@@ -251,6 +251,39 @@ it.effect("stop leaves the record and answers an error when the Box cannot be de
   );
 });
 
+it.effect(
+  "stop keeps the Box on the books when the provider still answers after the destroy",
+  () => {
+    const fake = makeFakeStart();
+    const memory = makeMemoryProvider();
+    const provider: CrateSandboxProvider = {
+      ...memory,
+      connect: async (id, options) => {
+        const box = await memory.connect!(id, options);
+        // The destroy "succeeds" but the Box stays.
+        return { ...box, destroy: () => Promise.resolve() } as never;
+      },
+    };
+    return withBoxes({ startImpl: fake.impl, provider }, ({ service }) =>
+      Effect.gen(function* () {
+        const started = yield* service.start(REQUEST);
+        assert.strictEqual(started.kind, "started");
+        if (started.kind !== "started") return;
+        const error = yield* Effect.flip(service.stop({ sessionId: started.sessionId }));
+        assert.strictEqual(error.reason, "stop-failed");
+        const listed = (yield* service.list).boxes;
+        assert.strictEqual(listed.length, 1);
+        assert.strictEqual(listed[0]?.sessionId, started.sessionId);
+        // Still counted by the cap and still stoppable.
+        assert.strictEqual(
+          (yield* Effect.flip(service.stop({ sessionId: started.sessionId }))).reason,
+          "stop-failed",
+        );
+      }),
+    );
+  },
+);
+
 it.effect("stop and list touch nothing without a Box key", () =>
   Effect.gen(function* () {
     const layer = Layer.effect(
