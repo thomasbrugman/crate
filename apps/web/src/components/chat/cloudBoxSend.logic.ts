@@ -13,6 +13,8 @@ export type CloudBoxStartOutcome =
       readonly kind: "started";
       readonly sessionId: string;
       readonly boxId: string;
+      /** Absolute path of the branch checkout in the Box; opened as the thread's project. */
+      readonly workdir: string;
       readonly costWarning: { readonly running: number } | null;
     }
   | {
@@ -37,6 +39,7 @@ export function cloudBoxStartOutcome(
         kind: "started",
         sessionId: result.sessionId,
         boxId: result.boxId,
+        workdir: result.workdir,
         costWarning: result.costWarning ?? null,
       };
     case "harnessUnavailable":

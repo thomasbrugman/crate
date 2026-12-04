@@ -101,6 +101,9 @@ import { threadEnvironment } from "../../state/threads";
 import { runMobileComposerTransition } from "./draftHeroTransition";
 import { useClientSettingsHydrated } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { readProject } from "../../state/entities";
+import { usePrimaryEnvironmentId } from "../../state/environments";
+import { useCloudBoxStart } from "./useCloudBoxStart";
 import { environmentPresentations } from "../../state/presentation";
 import {
   approvalRedirectNotice,
@@ -1831,8 +1834,54 @@ export function useComposerSend(input: ComposerSendInput) {
     if (ready && draftReady) return onSendLatest(...args);
   };
   const sendWithEnvironmentRefreshLatest = useStableCallback(sendWithEnvironmentRefresh);
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const cloudBoxStart = useCloudBoxStart({ draftId, primaryEnvironmentId, sendInFlightRef });
   const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
     args[0]?.preventDefault();
+    // T25b: a cloud draft starts its Box on first send, then sends as a normal draft in it.
+    if (isLocalDraftThread && draftId !== null && draftThread?.cloudBox === true) {
+      const sendContext = composerRef.current?.getSendContext();
+      if (!sendContext) return;
+      if (sendContext.images.length > 0 || sendContext.files.length > 0) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            title: m(msg("Attachments stay on this machine")),
+            description: m(
+              msg("Remove attachments before starting a cloud box; it cannot see this machine's files."),
+            ),
+          }),
+        );
+        return;
+      }
+      const draftProject = readProject(
+        scopeProjectRef(draftThread.environmentId, draftThread.projectId),
+      );
+      const identity = draftProject?.repositoryIdentity;
+      const branch = draftThread.branch;
+      if (
+        identity?.provider !== "github" ||
+        identity.owner === undefined ||
+        identity.name === undefined ||
+        branch === null
+      ) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            title: m(msg("Cloud boxes run a GitHub branch")),
+            description: m(msg("This project is not a GitHub repository with a branch.")),
+          }),
+        );
+        return;
+      }
+      const started = await cloudBoxStart.start({
+        repo: `${identity.owner}/${identity.name}`,
+        branch,
+        harness: sendContext.selectedProvider,
+      });
+      if (!started) return;
+      return sendWithEnvironmentRefreshLatest(...args);
+    }
     const workspaceDefault =
       draftId && !sendInFlightRef.current ? readPendingWorkspaceDefault(draftId) : null;
     if (workspaceDefault === null) return sendWithEnvironmentRefresh(...args);

@@ -13,21 +13,35 @@ describe("cloudBoxStartOutcome", () => {
   it("passes a started answer through with its ids and no warning", () => {
     expect(
       cloudBoxStartOutcome(
-        { kind: "started", sessionId: "s1", boxId: "b1", startedAt: 1 },
+        { kind: "started", sessionId: "s1", boxId: "b1", startedAt: 1, workdir: "/workspace/repo" },
         noSetup,
       ),
-    ).toEqual({ kind: "started", sessionId: "s1", boxId: "b1", costWarning: null });
+    ).toEqual({
+      kind: "started",
+      sessionId: "s1",
+      boxId: "b1",
+      workdir: "/workspace/repo",
+      costWarning: null,
+    });
   });
 
   it("keeps the cost warning on a started answer", () => {
     const outcome = cloudBoxStartOutcome(
-      { kind: "started", sessionId: "s1", boxId: "b1", startedAt: 1, costWarning: { running: 4 } },
+      {
+        kind: "started",
+        sessionId: "s1",
+        boxId: "b1",
+        startedAt: 1,
+        workdir: "/workspace/repo",
+        costWarning: { running: 4 },
+      },
       noSetup,
     );
     expect(outcome).toEqual({
       kind: "started",
       sessionId: "s1",
       boxId: "b1",
+      workdir: "/workspace/repo",
       costWarning: { running: 4 },
     });
   });
