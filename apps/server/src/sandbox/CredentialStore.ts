@@ -48,17 +48,54 @@ export class CredentialError extends Schema.TaggedError<CredentialError>()("Cred
 export interface CredentialEntry {
   readonly kind: "provider" | "repo";
   readonly name: string;
+  /** Last 4 characters of the saved value, kept in the index so listing never reads a secret. */
+  readonly last4?: string;
+}
+
+/** Which repos a saved GitHub token may be handed to (spec addendum, item 3). */
+export type TokenScope =
+  | { readonly kind: "private" }
+  | { readonly kind: "public" }
+  | { readonly kind: "all" }
+  | { readonly kind: "repos"; readonly repos: ReadonlyArray<string> };
+
+export type RepoVisibility = "public" | "private";
+
+/** Index entry of a scoped token. The value lives in `crate-token-<id>`, never in the index. */
+export interface TokenEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly scope: TokenScope;
+  readonly last4: string;
+  readonly createdAt: number;
+}
+
+export interface CredentialSummary {
+  readonly providers: ReadonlyArray<{ readonly name: ProviderKeyName; readonly last4?: string }>;
+  /** Scoped tokens, plus legacy per-repo tokens shown as `repos: [repo]` with id `repo:<owner/name>`. */
+  readonly tokens: ReadonlyArray<{
+    readonly id: string;
+    readonly label: string;
+    readonly scope: TokenScope;
+    readonly last4?: string;
+  }>;
 }
 
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const INDEX_NAME = "crate-credential-index";
+const TOKEN_INDEX_NAME = "crate-token-index";
+const TOKEN_ID_PATTERN = /^[a-z0-9]{8}$/;
+const LEGACY_ID_PREFIX = "repo:";
+const MAX_LABEL = 80;
+const MAX_SCOPE_REPOS = 200;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 export const isValidRepo = (repo: string): boolean =>
   REPO_PATTERN.test(repo) && !repo.split("/").some((part) => part === "." || part === "..");
 
-export const isProviderKeyName = (value: string): value is ProviderKeyName => Object.hasOwn(PROVIDER_ENV, value);
+export const isProviderKeyName = (value: string): value is ProviderKeyName =>
+  Object.hasOwn(PROVIDER_ENV, value);
 
 /** GitHub treats owner and repo names case-insensitively, so they are stored lowercase. */
 const normalizeRepo = (repo: string): string => repo.toLowerCase();
@@ -66,15 +103,32 @@ const normalizeRepo = (repo: string): string => repo.toLowerCase();
 // A trailing newline or any control character would defeat exact-string redaction in the Box.
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 
+/** Last 4 characters, shown as "ending 1234". Hidden for values too short to hide the rest. */
+const lastFour = (value: string): string => (value.length >= 12 ? value.slice(-4) : "");
+
 export class CredentialStore extends Context.Service<
   CredentialStore,
   {
-    readonly setProviderKey: (provider: ProviderKeyName, value: string) => Effect.Effect<void, CredentialError>;
+    readonly setProviderKey: (
+      provider: ProviderKeyName,
+      value: string,
+    ) => Effect.Effect<void, CredentialError>;
     readonly removeProviderKey: (provider: ProviderKeyName) => Effect.Effect<void, CredentialError>;
     readonly setRepoToken: (repo: string, value: string) => Effect.Effect<void, CredentialError>;
     readonly removeRepoToken: (repo: string) => Effect.Effect<void, CredentialError>;
     /** Names only, never values. */
     readonly list: () => Effect.Effect<ReadonlyArray<CredentialEntry>, CredentialError>;
+    /** What the settings screen shows: names, labels, scopes, last 4 characters. Never values. */
+    readonly summary: () => Effect.Effect<CredentialSummary, CredentialError>;
+    /** Save a scoped GitHub token. Returns its id. Pass `id` to replace an existing token. */
+    readonly saveToken: (input: {
+      readonly id?: string;
+      readonly label: string;
+      readonly scope: TokenScope;
+      readonly value: string;
+    }) => Effect.Effect<string, CredentialError>;
+    /** Remove a scoped token by id, or a legacy per-repo token by its `repo:<owner/name>` id. */
+    readonly removeToken: (id: string) => Effect.Effect<void, CredentialError>;
     /**
      * Env var name to value, for one session. Fails with `missing` when the provider key is not
      * saved. A repo token is included only when one is saved for that repo.
@@ -82,9 +136,13 @@ export class CredentialStore extends Context.Service<
     readonly sessionSecrets: (input: {
       readonly provider: ProviderKeyName;
       readonly repo?: string;
+      /** Needed for private-only and public-only token scopes. Unknown matches only `repos` and `all`. */
+      readonly repoVisibility?: RepoVisibility;
     }) => Effect.Effect<Record<string, string>, CredentialError>;
   }
 >()("t3/sandbox/CredentialStore") {}
+
+type CredentialStoreService = (typeof CredentialStore)["Service"];
 
 const providerSecretName = (provider: ProviderKeyName) => `crate-provider-${provider}`;
 /** "~" cannot appear in a valid owner or repo name, so this encoding is injective. */
@@ -96,7 +154,11 @@ export const make = Effect.gen(function* () {
 
   const storage = (resource: string) => () => new CredentialError({ reason: "storage", resource });
 
-  const corrupt = () => new CredentialError({ reason: "storage", resource: "credential index (unreadable, not overwritten)" });
+  const corrupt = () =>
+    new CredentialError({
+      reason: "storage",
+      resource: "credential index (unreadable, not overwritten)",
+    });
   const parseIndex = (bytes: Uint8Array): CredentialEntry[] | undefined => {
     let parsed: unknown;
     try {
@@ -108,10 +170,13 @@ export const make = Effect.gen(function* () {
     const entries: CredentialEntry[] = [];
     for (const item of parsed as unknown[]) {
       if (typeof item !== "object" || item === null) return undefined;
-      const { kind, name } = item as { kind?: unknown; name?: unknown };
+      const { kind, name, last4 } = item as { kind?: unknown; name?: unknown; last4?: unknown };
       if (typeof name !== "string") return undefined;
-      if (kind === "provider" && isProviderKeyName(name)) entries.push({ kind, name });
-      else if (kind === "repo" && isValidRepo(name) && name === normalizeRepo(name)) entries.push({ kind, name });
+      if (last4 !== undefined && (typeof last4 !== "string" || last4.length > 4)) return undefined;
+      const extra = last4 === undefined ? {} : { last4 };
+      if (kind === "provider" && isProviderKeyName(name)) entries.push({ kind, name, ...extra });
+      else if (kind === "repo" && isValidRepo(name) && name === normalizeRepo(name))
+        entries.push({ kind, name, ...extra });
       else return undefined;
     }
     return entries;
@@ -130,58 +195,292 @@ export const make = Effect.gen(function* () {
     ),
   );
   const writeIndex = (entries: ReadonlyArray<CredentialEntry>) =>
-    secrets.set(INDEX_NAME, encoder.encode(JSON.stringify(entries))).pipe(Effect.mapError(storage("credential index")));
+    secrets
+      .set(INDEX_NAME, encoder.encode(JSON.stringify(entries)))
+      .pipe(Effect.mapError(storage("credential index")));
 
   const put = (entry: CredentialEntry, secretName: string, value: string) =>
     Effect.gen(function* () {
       const clean = value.trim();
       if (clean.length === 0) {
-        return yield* new CredentialError({ reason: "empty-value", resource: `${entry.kind} ${entry.name}` });
+        return yield* new CredentialError({
+          reason: "empty-value",
+          resource: `${entry.kind} ${entry.name}`,
+        });
       }
       if (CONTROL_CHARACTERS.test(clean)) {
-        return yield* new CredentialError({ reason: "invalid-value", resource: `${entry.kind} ${entry.name}` });
+        return yield* new CredentialError({
+          reason: "invalid-value",
+          resource: `${entry.kind} ${entry.name}`,
+        });
       }
       // Read the index first: if it is unreadable, fail before writing anything.
       const index = yield* readIndex;
       // Secret first, then the index. A crash in between leaves a usable but unlisted secret, never a listed key without a secret.
-      yield* secrets.set(secretName, encoder.encode(clean)).pipe(Effect.mapError(storage(`${entry.kind} ${entry.name}`)));
-      if (!index.some((e) => e.kind === entry.kind && e.name === entry.name)) yield* writeIndex([...index, entry]);
+      yield* secrets
+        .set(secretName, encoder.encode(clean))
+        .pipe(Effect.mapError(storage(`${entry.kind} ${entry.name}`)));
+      const withLast4: CredentialEntry = { ...entry, last4: lastFour(clean) };
+      const without = index.filter((e) => !(e.kind === entry.kind && e.name === entry.name));
+      const existing = index.find((e) => e.kind === entry.kind && e.name === entry.name);
+      // Same position when replacing, so the list order stays stable.
+      yield* writeIndex(
+        existing === undefined
+          ? [...without, withLast4]
+          : index.map((e) => (e === existing ? withLast4 : e)),
+      );
     }).pipe(lock.withPermits(1));
 
   const drop = (entry: CredentialEntry, secretName: string) =>
     Effect.gen(function* () {
       const index = yield* readIndex;
       // Secret first, then the index: a crash in between leaves a stale list entry (shown as missing), never a removed key that still works.
-      yield* secrets.remove(secretName).pipe(Effect.mapError(storage(`${entry.kind} ${entry.name}`)));
+      yield* secrets
+        .remove(secretName)
+        .pipe(Effect.mapError(storage(`${entry.kind} ${entry.name}`)));
       yield* writeIndex(index.filter((e) => !(e.kind === entry.kind && e.name === entry.name)));
     }).pipe(lock.withPermits(1));
 
   const requireRepo = (repo: string): Effect.Effect<void, CredentialError> =>
-    isValidRepo(repo) ? Effect.void : Effect.fail(new CredentialError({ reason: "invalid-name", resource: `repo ${JSON.stringify(repo)}` }));
+    isValidRepo(repo)
+      ? Effect.void
+      : Effect.fail(
+          new CredentialError({ reason: "invalid-name", resource: `repo ${JSON.stringify(repo)}` }),
+        );
 
   const readValue = (secretName: string, resource: string) =>
-    secrets.get(secretName).pipe(
-      Effect.mapError(storage(resource)),
-      Effect.map(Option.map((bytes) => decoder.decode(bytes))),
-    );
+    secrets
+      .get(secretName)
+      .pipe(
+        Effect.mapError(storage(resource)),
+        Effect.map(Option.map((bytes) => decoder.decode(bytes))),
+      );
 
   const requireProvider = (provider: string): Effect.Effect<void, CredentialError> =>
     isProviderKeyName(provider)
       ? Effect.void
-      : Effect.fail(new CredentialError({ reason: "invalid-name", resource: `provider ${JSON.stringify(provider)}` }));
+      : Effect.fail(
+          new CredentialError({
+            reason: "invalid-name",
+            resource: `provider ${JSON.stringify(provider)}`,
+          }),
+        );
+
+  // ---- Scoped GitHub tokens (T24). Separate index so the T4 index format is untouched. ----
+  const tokenCorrupt = () =>
+    new CredentialError({
+      reason: "storage",
+      resource: "token index (unreadable, not overwritten)",
+    });
+  const parseScope = (raw: unknown): TokenScope | undefined => {
+    if (typeof raw !== "object" || raw === null) return undefined;
+    const { kind, repos } = raw as { kind?: unknown; repos?: unknown };
+    if (kind === "private" || kind === "public" || kind === "all") return { kind };
+    if (
+      kind !== "repos" ||
+      !Array.isArray(repos) ||
+      repos.length === 0 ||
+      repos.length > MAX_SCOPE_REPOS
+    )
+      return undefined;
+    const names: string[] = [];
+    for (const r of repos as unknown[]) {
+      if (typeof r !== "string" || !isValidRepo(r) || r !== normalizeRepo(r)) return undefined;
+      if (!names.includes(r)) names.push(r);
+    }
+    return { kind: "repos", repos: names };
+  };
+  const parseTokenIndex = (bytes: Uint8Array): TokenEntry[] | undefined => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(decoder.decode(bytes));
+    } catch {
+      return undefined;
+    }
+    if (!Array.isArray(parsed)) return undefined;
+    const out: TokenEntry[] = [];
+    for (const item of parsed as unknown[]) {
+      if (typeof item !== "object" || item === null) return undefined;
+      const { id, label, scope, last4, createdAt } = item as Record<string, unknown>;
+      const parsedScope = parseScope(scope);
+      if (
+        typeof id !== "string" ||
+        !TOKEN_ID_PATTERN.test(id) ||
+        typeof label !== "string" ||
+        label.length === 0 ||
+        label.length > MAX_LABEL ||
+        parsedScope === undefined ||
+        typeof last4 !== "string" ||
+        last4.length > 4 ||
+        typeof createdAt !== "number" ||
+        !Number.isFinite(createdAt)
+      ) {
+        return undefined;
+      }
+      out.push({ id, label, scope: parsedScope, last4, createdAt });
+    }
+    return out;
+  };
+  const readTokenIndex: Effect.Effect<TokenEntry[], CredentialError> = secrets
+    .get(TOKEN_INDEX_NAME)
+    .pipe(
+      Effect.mapError(storage("token index")),
+      Effect.flatMap((found) =>
+        Option.match(found, {
+          onNone: () => Effect.succeed([] as TokenEntry[]),
+          onSome: (bytes) => {
+            const entries = parseTokenIndex(bytes);
+            return entries === undefined ? Effect.fail(tokenCorrupt()) : Effect.succeed(entries);
+          },
+        }),
+      ),
+    );
+  const writeTokenIndex = (entries: ReadonlyArray<TokenEntry>) =>
+    secrets
+      .set(TOKEN_INDEX_NAME, encoder.encode(JSON.stringify(entries)))
+      .pipe(Effect.mapError(storage("token index")));
+  const tokenSecretName = (id: string) => `crate-token-${id}`;
+  const newTokenId = Effect.sync(() => {
+    const bytes = new Uint8Array(8);
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("");
+  });
+
+  const saveToken: CredentialStoreService["saveToken"] = ({ id, label, scope, value }) =>
+    Effect.gen(function* () {
+      const cleanLabel = label.trim();
+      if (
+        cleanLabel.length === 0 ||
+        cleanLabel.length > MAX_LABEL ||
+        CONTROL_CHARACTERS.test(cleanLabel)
+      ) {
+        return yield* new CredentialError({ reason: "invalid-name", resource: "token label" });
+      }
+      const parsedScope = parseScope(
+        scope.kind === "repos"
+          ? {
+              kind: "repos",
+              repos: scope.repos.map((r) => (typeof r === "string" ? normalizeRepo(r) : r)),
+            }
+          : scope,
+      );
+      if (parsedScope === undefined)
+        return yield* new CredentialError({ reason: "invalid-name", resource: "token scope" });
+      const clean = value.trim();
+      if (clean.length === 0)
+        return yield* new CredentialError({ reason: "empty-value", resource: "token" });
+      if (CONTROL_CHARACTERS.test(clean))
+        return yield* new CredentialError({ reason: "invalid-value", resource: "token" });
+      if (id !== undefined && !TOKEN_ID_PATTERN.test(id)) {
+        return yield* new CredentialError({ reason: "invalid-name", resource: "token id" });
+      }
+      const index = yield* readTokenIndex;
+      const existing = id === undefined ? undefined : index.find((t) => t.id === id);
+      if (id !== undefined && existing === undefined) {
+        return yield* new CredentialError({ reason: "missing", resource: "token" });
+      }
+      let tokenId = id;
+      if (tokenId === undefined) {
+        do tokenId = yield* newTokenId;
+        while (index.some((t) => t.id === tokenId));
+      }
+      const entry: TokenEntry = {
+        id: tokenId!,
+        label: cleanLabel,
+        scope: parsedScope,
+        last4: lastFour(clean),
+        createdAt: existing?.createdAt ?? Date.now(),
+      };
+      // Secret first, then the index, as for provider keys.
+      yield* secrets
+        .set(tokenSecretName(entry.id), encoder.encode(clean))
+        .pipe(Effect.mapError(storage("token")));
+      yield* writeTokenIndex(
+        existing === undefined
+          ? [...index, entry]
+          : index.map((t) => (t.id === entry.id ? entry : t)),
+      );
+      return entry.id;
+    }).pipe(lock.withPermits(1));
+
+  const removeToken: CredentialStoreService["removeToken"] = (id) =>
+    id.startsWith(LEGACY_ID_PREFIX)
+      ? Effect.gen(function* () {
+          const repo = id.slice(LEGACY_ID_PREFIX.length);
+          yield* requireRepo(repo);
+          yield* drop(
+            { kind: "repo", name: normalizeRepo(repo) },
+            repoSecretName(normalizeRepo(repo)),
+          );
+        })
+      : Effect.gen(function* () {
+          if (!TOKEN_ID_PATTERN.test(id))
+            return yield* new CredentialError({ reason: "invalid-name", resource: "token id" });
+          const index = yield* readTokenIndex;
+          // Secret first, then the index: a crash leaves a stale entry shown as missing, never a removed token that still works.
+          yield* secrets.remove(tokenSecretName(id)).pipe(Effect.mapError(storage("token")));
+          yield* writeTokenIndex(index.filter((t) => t.id !== id));
+        }).pipe(lock.withPermits(1));
+
+  const listTokens = Effect.gen(function* () {
+    const index = yield* readTokenIndex;
+    // Entries whose secret is gone (a crash during removal) are not listed.
+    const present = yield* Effect.forEach(index, (t) =>
+      secrets.get(tokenSecretName(t.id)).pipe(
+        Effect.mapError(storage("token")),
+        Effect.map((found) => (Option.isSome(found) ? [t] : [])),
+      ),
+    );
+    return present.flat();
+  });
+
+  const scopeRank = (scope: TokenScope): number =>
+    scope.kind === "repos" ? 3 : scope.kind === "all" ? 1 : 2;
+  const scopeMatches = (
+    scope: TokenScope,
+    repo: string,
+    visibility: RepoVisibility | undefined,
+  ): boolean => {
+    switch (scope.kind) {
+      case "all":
+        return true;
+      case "repos":
+        return scope.repos.includes(repo);
+      case "private":
+        return visibility === "private";
+      case "public":
+        return visibility === "public";
+    }
+  };
 
   return CredentialStore.of({
     setProviderKey: (provider, value) =>
-      requireProvider(provider).pipe(Effect.flatMap(() => put({ kind: "provider", name: provider }, providerSecretName(provider), value))),
+      requireProvider(provider).pipe(
+        Effect.flatMap(() =>
+          put({ kind: "provider", name: provider }, providerSecretName(provider), value),
+        ),
+      ),
     removeProviderKey: (provider) =>
-      requireProvider(provider).pipe(Effect.flatMap(() => drop({ kind: "provider", name: provider }, providerSecretName(provider)))),
+      requireProvider(provider).pipe(
+        Effect.flatMap(() =>
+          drop({ kind: "provider", name: provider }, providerSecretName(provider)),
+        ),
+      ),
     setRepoToken: (repo, value) =>
       requireRepo(repo).pipe(
-        Effect.flatMap(() => put({ kind: "repo", name: normalizeRepo(repo) }, repoSecretName(normalizeRepo(repo)), value)),
+        Effect.flatMap(() =>
+          put(
+            { kind: "repo", name: normalizeRepo(repo) },
+            repoSecretName(normalizeRepo(repo)),
+            value,
+          ),
+        ),
       ),
     removeRepoToken: (repo) =>
       requireRepo(repo).pipe(
-        Effect.flatMap(() => drop({ kind: "repo", name: normalizeRepo(repo) }, repoSecretName(normalizeRepo(repo)))),
+        Effect.flatMap(() =>
+          drop({ kind: "repo", name: normalizeRepo(repo) }, repoSecretName(normalizeRepo(repo))),
+        ),
       ),
     // Entries whose secret is gone (a crash during removal) are not listed.
     list: () =>
@@ -189,25 +488,87 @@ export const make = Effect.gen(function* () {
         Effect.flatMap((entries) =>
           Effect.forEach(entries, (entry) =>
             secrets
-              .get(entry.kind === "provider" ? providerSecretName(entry.name as ProviderKeyName) : repoSecretName(entry.name))
+              .get(
+                entry.kind === "provider"
+                  ? providerSecretName(entry.name as ProviderKeyName)
+                  : repoSecretName(entry.name),
+              )
               .pipe(
                 Effect.mapError(storage(`${entry.kind} ${entry.name}`)),
-                Effect.map((found) => (Option.isSome(found) ? [entry] : [])),
+                Effect.map((found) =>
+                  Option.isSome(found) ? [{ kind: entry.kind, name: entry.name }] : [],
+                ),
               ),
           ),
         ),
         Effect.map((groups) => groups.flat()),
       ),
-    sessionSecrets: ({ provider, repo }) =>
+    summary: () =>
+      Effect.gen(function* () {
+        const entries = yield* readIndex;
+        const present = yield* Effect.forEach(entries, (entry) =>
+          secrets
+            .get(
+              entry.kind === "provider"
+                ? providerSecretName(entry.name as ProviderKeyName)
+                : repoSecretName(entry.name),
+            )
+            .pipe(
+              Effect.mapError(storage(`${entry.kind} ${entry.name}`)),
+              Effect.map((found) => (Option.isSome(found) ? [entry] : [])),
+            ),
+        );
+        const live = present.flat();
+        const tokens = yield* listTokens;
+        const last4 = (value: string | undefined) =>
+          value === undefined || value === "" ? {} : { last4: value };
+        return {
+          providers: live
+            .filter((e) => e.kind === "provider")
+            .map((e) => ({ name: e.name as ProviderKeyName, ...last4(e.last4) })),
+          tokens: [
+            ...tokens.map((t) => ({ id: t.id, label: t.label, scope: t.scope, ...last4(t.last4) })),
+            ...live
+              .filter((e) => e.kind === "repo")
+              .map((e) => ({
+                id: `${LEGACY_ID_PREFIX}${e.name}`,
+                label: e.name,
+                scope: { kind: "repos", repos: [e.name] } as TokenScope,
+                ...last4(e.last4),
+              })),
+          ],
+        };
+      }),
+    saveToken,
+    removeToken,
+    sessionSecrets: ({ provider, repo, repoVisibility }) =>
       Effect.gen(function* () {
         yield* requireProvider(provider);
         const key = yield* readValue(providerSecretName(provider), `provider ${provider}`);
-        if (Option.isNone(key)) return yield* new CredentialError({ reason: "missing", resource: `provider ${provider}` });
+        if (Option.isNone(key))
+          return yield* new CredentialError({
+            reason: "missing",
+            resource: `provider ${provider}`,
+          });
         const out: Record<string, string> = { [PROVIDER_ENV[provider]]: key.value };
         if (repo !== undefined) {
           yield* requireRepo(repo);
-          const token = yield* readValue(repoSecretName(normalizeRepo(repo)), `repo ${normalizeRepo(repo)}`);
-          if (Option.isSome(token)) out[REPO_TOKEN_ENV] = token.value;
+          const name = normalizeRepo(repo);
+          // Most specific scope wins (a repo list, then private or public, then all), ties go to the newest.
+          const candidates = (yield* listTokens)
+            .filter((t) => scopeMatches(t.scope, name, repoVisibility))
+            .sort((a, b) => scopeRank(b.scope) - scopeRank(a.scope) || b.createdAt - a.createdAt);
+          const legacy = yield* readValue(repoSecretName(name), `repo ${name}`);
+          // A legacy per-repo token is a `repos: [repo]` token with no creation time, so it ranks with the lists, oldest.
+          const topRank = candidates[0] === undefined ? 0 : scopeRank(candidates[0].scope);
+          if (Option.isSome(legacy) && topRank < 3) {
+            out[REPO_TOKEN_ENV] = legacy.value;
+          } else if (candidates[0] !== undefined) {
+            const picked = yield* readValue(tokenSecretName(candidates[0].id), "token");
+            if (Option.isSome(picked)) out[REPO_TOKEN_ENV] = picked.value;
+          } else if (Option.isSome(legacy)) {
+            out[REPO_TOKEN_ENV] = legacy.value;
+          }
         }
         return out;
       }),

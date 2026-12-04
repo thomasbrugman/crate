@@ -129,6 +129,7 @@ Blocked by: T12.
 ## T24. Cloud box settings: keys screen
 
 New Settings category "Cloud box" with the keys screen (SPEC addendum 1 to 4). Add, replace and remove the Anthropic key and OpenAI key. Add, replace and remove GitHub tokens, each with a scope (private only, public only, all, specific repos). Server RPC on top of `CredentialStore`; token scope extends the store and the session lookup (the saved token whose scope matches the repo wins). Saved keys show "saved" and the last 4 characters only, never the value. Contracts in `packages/contracts`, translations for new copy, web client only.
+Status: PR 1 of 2 (server: scoped token store, RPC) in review; PR 2 of 2 (web: Cloud box settings category and keys panel) next. Design: design/T24-keys-screen.md.
 Blocked by: T4 (module done). Done when: keys can be added and removed in the UI, the file store shows them with mode 0600, and no response, log or test snapshot contains a key value.
 
 ## T25. Start a thread in a cloud box
@@ -155,3 +156,8 @@ Blocked by: T24, T25. Done when: the design is reviewed with the terms question 
 
 Show Box usage and a dollar value next to the existing token usage display, if the provider data is available. Display currency configurable with a manual rate. Separate small piece; does not block T24 to T27. Verify first what usage data Upstash exposes.
 Blocked by: T26.
+
+## T30. Token scope helpers (optional)
+
+On the owner's click only: pre-fill a classic token's scope from the `X-OAuth-Scopes` header (`repo` means all, `public_repo` means public) and a "check this token against this repo" button (one read on that repo). Both call GitHub with the owner's token, which is why they are not part of T24.
+Blocked by: T24.

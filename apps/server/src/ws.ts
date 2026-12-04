@@ -1,4 +1,8 @@
-import { GitCommandError, OrchestrationDispatchCommandError } from "@t3tools/contracts";
+import {
+  CloudCredentialError,
+  GitCommandError,
+  OrchestrationDispatchCommandError,
+} from "@t3tools/contracts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
@@ -189,6 +193,7 @@ import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
+import * as CredentialStore from "./sandbox/CredentialStore.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
@@ -733,6 +738,10 @@ const PROVIDER_STATUS_DEBOUNCE_MS = 200;
 
 // Middleware added later wraps middleware added earlier, so instrumentation wraps authorization.
 const ServerWsRpcGroup = WsRpcGroup.middleware(RpcInstrumentation);
+
+/** The store's error carries a reason and a name only, so it maps field by field. */
+const toCloudCredentialError = (error: CredentialStore.CredentialError) =>
+  new CloudCredentialError({ reason: error.reason, resource: error.resource });
 
 // RpcGroup.toLayer derives each handler's requirements by scanning every RPC in
 // the group, so its type cost grows with handlers × RPCs. Near 200 methods that
@@ -1623,6 +1632,7 @@ export const layerWsRpc = (
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
       const sourceControlDiscovery = yield* SourceControlDiscovery.SourceControlDiscovery;
       const secretCheck = yield* SecretCheck.SecretCheck;
+      const cloudCredentials = yield* CredentialStore.CredentialStore;
       const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
       const textGenerators = yield* TextGenerators.TextGenerators;
       const sourceControlRepositories =
@@ -2875,6 +2885,30 @@ export const layerWsRpc = (
           }),
         [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
         [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
+        [WS_METHODS.cloudCredentialsSummary]: (_input) =>
+          cloudCredentials.summary().pipe(Effect.mapError(toCloudCredentialError)),
+        [WS_METHODS.cloudCredentialsSetProviderKey]: (input) =>
+          cloudCredentials
+            .setProviderKey(input.provider, input.value)
+            .pipe(Effect.mapError(toCloudCredentialError)),
+        [WS_METHODS.cloudCredentialsRemoveProviderKey]: (input) =>
+          cloudCredentials
+            .removeProviderKey(input.provider)
+            .pipe(Effect.mapError(toCloudCredentialError)),
+        [WS_METHODS.cloudCredentialsSaveToken]: (input) =>
+          cloudCredentials
+            .saveToken({
+              ...(input.id === undefined ? {} : { id: input.id }),
+              label: input.label,
+              scope: input.scope,
+              value: input.value,
+            })
+            .pipe(
+              Effect.map((id) => ({ id })),
+              Effect.mapError(toCloudCredentialError),
+            ),
+        [WS_METHODS.cloudCredentialsRemoveToken]: (input) =>
+          cloudCredentials.removeToken(input.id).pipe(Effect.mapError(toCloudCredentialError)),
         [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
           TraceDiagnostics.readTraceDiagnostics({
             traceFilePath: config.serverTracePath,
