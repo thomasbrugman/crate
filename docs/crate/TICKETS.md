@@ -160,6 +160,11 @@ Blocked by: T26d. Done when: a sweep destroy also drops the gateway entry in a t
 `BoxLifecycle.idleSweep` takes an opt-in idle destroy (`CRATE_IDLE_STOP_MINUTES`), but nothing reports whether a Box is busy, so the option cannot work as named. Either wire a busy probe (a turn running in the Box) or document the option as inert until one exists. Small; decide before T25c makes starts live.
 Blocked by: T26d. Done when: the idle destroy skips a busy Box in a test, or the option is documented as inert wherever it is named.
 
+## T26g. Checkpoint a busy Box before the hard cap destroys it
+
+The hard age cap (T26d, `CRATE_IDLE_STOP_MAX_HOURS`, default 6 h) destroys a Box at the cap even while a turn is running, losing uncommitted work in it. Add a beforeDestroy checkpoint (commit or snapshot the working state, per design/T26-running-boxes.md's checkpoint hooks) or make the cap skip a Box with a running turn. Small; track before T25c makes starts live.
+Blocked by: T26d. Done when: a Box destroyed at the cap has its working state checkpointed first, or a Box with a running turn is not destroyed.
+
 ## T27. Docs refresh for UI wiring
 
 Update SELF-HOSTING.md (status, provider keys screen, Box list, cap, cost note) and mark T4, T6 and T16 open items done in this file. Add the per-Box subdomain isolation launch blocker to the known gaps. Add one line to the provider keys section: until T29, Claude Code and Codex in a Box both need an API key, and subscription logins are not used.
