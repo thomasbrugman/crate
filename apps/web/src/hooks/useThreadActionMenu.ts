@@ -39,7 +39,16 @@ import {
   readThreadShell,
   useProjects,
 } from "../state/entities";
-import { usePrimaryEnvironmentId } from "../state/environments";
+import { readEnvironment, usePrimaryEnvironmentId } from "../state/environments";
+import { serverEnvironment } from "../state/server";
+import { useAtomCommand } from "../state/use-atom-command";
+import { requestConfirmDialogCheckbox } from "../confirmDialog";
+import {
+  cloudBoxArchiveConfirmCopy,
+  cloudBoxArchivePlan,
+  cloudBoxArchiveStopToast,
+  cloudBoxSessionIdFromTarget,
+} from "../lib/cloudBoxArchive.logic";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import {
@@ -96,6 +105,9 @@ export function useThreadActionMenu(input: {
     turnThreadIntoProject,
   } = useThreadActions();
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
+    reportFailure: false,
+  });
+  const stopCloudBox = useAtomCommand(serverEnvironment.cloudSessionsStop, {
     reportFailure: false,
   });
   const handleNewThread = useNewThreadHandler();
@@ -318,6 +330,58 @@ export function useThreadActionMenu(input: {
           copyThreadIdToClipboard(thread.id, { threadId: thread.id });
           return;
         case "archive": {
+          // T25b (design/T25b-web-cloud-box.md point 6): archiving a cloud-Box thread asks about
+          // the Box, which keeps running and costing money until it is stopped.
+          const cloudBoxSessionId = cloudBoxSessionIdFromTarget(
+            readEnvironment(threadRef.environmentId)?.entry.target,
+          );
+          if (cloudBoxSessionId !== null && primaryEnvironmentId !== null) {
+            const copy = cloudBoxArchiveConfirmCopy(thread.title);
+            const answer = await settlePromise(() =>
+              Promise.resolve(
+                requestConfirmDialogCheckbox(copy.message, {
+                  checkboxLabel: copy.checkboxLabel,
+                }) ?? { confirmed: false, checked: false },
+              ),
+            );
+            if (answer._tag === "Failure" || !answer.value.confirmed) return;
+            const plan = cloudBoxArchivePlan({
+              confirmed: true,
+              stopBoxChecked: answer.value.checked,
+            });
+            let didArchive = false;
+            const archiveResult = await archiveThread(threadRef, {
+              onArchived: () => {
+                didArchive = true;
+              },
+            });
+            if (archiveResult._tag === "Failure" && !isAtomCommandInterrupted(archiveResult)) {
+              failureToast(
+                didArchive
+                  ? m(msg("Thread archived, but navigation failed"))
+                  : m(msg("Failed to archive thread")),
+                squashAtomCommandFailure(archiveResult),
+              );
+              return;
+            }
+            if (plan === "archive-and-stop" && didArchive) {
+              const stopResult = await stopCloudBox({
+                environmentId: primaryEnvironmentId,
+                input: { sessionId: cloudBoxSessionId },
+              });
+              const stopped =
+                stopResult._tag === "Success" &&
+                (stopResult.value.kind === "stopped" || stopResult.value.kind === "notFound");
+              toastManager.add(
+                stackedThreadToast({
+                  ...(stopped
+                    ? cloudBoxArchiveStopToast("stopped")
+                    : cloudBoxArchiveStopToast("failed")),
+                }),
+              );
+            }
+            return;
+          }
           if (confirmThreadArchive) {
             const confirmed = await settlePromise(() =>
               api.dialogs.confirm(m(msg('Archive thread "{title}"?', { title: thread.title }))),
