@@ -45,6 +45,11 @@ What this changes in code: `startCloudSession` takes a `credentialFor(sessionId)
 4. Not answering: start the crate server again in the same Box with the same command and the working directory of the checkout (`startServerInBox`, same env as at start, `restarted: true`). Secrets are not sent again: the Box keeps the creation-time environment (provider key, repo token, credential), which the provider documents and the pause/resume e2e verified. If the server still does not answer within the ready timeout, answer `unhealthy`, keep the record and the Box, and leave the decision (Stop) to the owner.
 5. `restarted: true` is returned so the page can say the processes in that Box died and any turn that was running is gone.
 
+### Single flight and key rotation
+
+- Reopen is single-flight per session id: a second reopen for a session that is already being reopened waits for the first and returns its answer. Two racing reopens of a dead Box would otherwise both start the server. Test: two concurrent reopens of a dead Box start the server once and both answer `ready` with `restarted: true`.
+- Rotating `hostKey`: the Box keeps the credential from its creation-time environment, even across an in-place server restart, so after a rotation every running Box fails the health check (`unhealthy`) until it is stopped. Rotation therefore means "stop all Boxes, then rotate". It gets no separate mechanism in this round; if one is wanted it needs its own design.
+
 ### Limits and open points
 
 - Box processes die on a provider pause. crate never pauses, but the platform may. Step 4 covers it; the page says so.
@@ -54,6 +59,6 @@ What this changes in code: `startCloudSession` takes a `credentialFor(sessionId)
 
 ### Tests planned
 
-HMAC credential is stable per session and differs across sessions and across host keys; start uses the derived credential for both the Box env and the gateway header; reopen with a healthy Box re-registers and starts nothing; reopen with a dead server restarts it once and says so; reopen of a Box the provider no longer has drops the record; reopen with an unreachable provider keeps the record; a Box that stays unhealthy keeps its record and answers `unhealthy`; no Box key touches nothing; scope refusal in the ws test; no secret or credential in any answer or log line.
+HMAC credential is stable per session and differs across sessions and across host keys; start uses the derived credential for both the Box env and the gateway header; reopen with a healthy Box re-registers and starts nothing; reopen with a dead server restarts it once and says so; reopen of a Box the provider no longer has drops the record; reopen with an unreachable provider keeps the record; two concurrent reopens of a dead Box start the server once; a Box that stays unhealthy keeps its record and answers `unhealthy`; no Box key touches nothing; scope refusal in the ws test; no secret or credential in any answer or log line.
 
-Questions for the reviewer: is a derived credential acceptable, or do you want a stored per-Box random one (host data file, 0600)? Is lazy re-registration enough for this round?
+Reviewer answers: a derived credential is accepted (domain-separated HMAC, key in the same secret store); lazy re-registration is enough this round.
