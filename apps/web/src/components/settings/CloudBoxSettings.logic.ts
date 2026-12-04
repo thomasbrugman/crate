@@ -61,3 +61,20 @@ export type CredentialFailure = "invalid" | "storage" | "unreachable";
 export function credentialFailure(error: Pick<CloudCredentialError, "reason">): CredentialFailure {
   return error.reason === "storage" ? "storage" : "invalid";
 }
+
+/** "5 min", "3 h" or "2 d": how long a Box has been up, for the running-Boxes list. */
+export function boxAgeText(startedAt: number, now: number): string {
+  const minutes = Math.max(0, Math.floor((now - startedAt) / 60_000));
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 48 ? `${hours} h` : `${Math.floor(hours / 24)} d`;
+}
+
+/** Running count, and what the list says about the cap. Paused Boxes do not count. */
+export function boxCapText(input: {
+  readonly boxes: ReadonlyArray<{ readonly status: "running" | "paused" | "unknown" }>;
+  readonly cap: number;
+}): { readonly running: number; readonly cap: number; readonly atCap: boolean } {
+  const running = input.boxes.filter((box) => box.status === "running").length;
+  return { running, cap: input.cap, atCap: running >= input.cap };
+}

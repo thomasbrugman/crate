@@ -13,4 +13,14 @@ Status: split into T26a (server: list, stop, cap, warning; this PR), T26b (web: 
 
 Tests (`CloudBoxes.test.ts`, in-memory provider): empty list and defaults, options, the list equals the lifecycle records, `unknown` when the provider is unreachable, the cap refuses and starts nothing, two concurrent starts at cap 1 give one start, warning level and the hourly limit (test clock), a paused Box is not counted, stop destroys and verifies and drops the record and the gateway entry, a refused destroy keeps the record and answers an error, and no Box key means nothing is touched. The ws test covers the scope refusal for both new methods.
 
-Not in this PR: the web list and the stop button (T26b), the reopen path (T26c).
+Stop verify (T26b follow-up): only a "not found" answer proves the Box is gone. A timeout or any other refusal puts the record back (and the gateway entry), so the Box stays listed, counted and stoppable. Tests: a verify that never answers (short injected timeout) and a 503-style refusal.
+
+## T26b (web)
+
+- Settings, Cloud box page, new section "Running cloud boxes" under the tokens: one row per recorded Box (repo, branch, status Running/Paused/Status unknown, how long it has been up), a Refresh button and a line "N of CAP boxes are running" (paused not counted; when at the cap it says new boxes are refused until one stops).
+- Stop is two steps in the row: "Stop", then "Delete this box? Anything running in it is lost." with "Yes, stop it" and "Cancel". A failed stop says the box is still listed and the list is read again.
+- Needs the same settings-write grant as the keys; without it the rows show but have no Stop button.
+- Client commands `cloudSessionsList` (single flight) and `cloudSessionsStop` in client-runtime, in the permissions test.
+- Pure helpers (`boxAgeText`, `boxCapText`) are unit tested. The screen itself has no component test here; it follows the keys section pattern and is checked by typecheck.
+
+Not in this change: the reopen path (T26c).

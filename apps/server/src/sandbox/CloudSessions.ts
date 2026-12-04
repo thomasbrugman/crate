@@ -26,7 +26,7 @@ import type {
 import * as ServerConfig from "../config.ts";
 import type { GatewayBox } from "./BoxGateway.ts";
 import { startCloudSession, type CloudSessionStartDeps } from "./CloudSessionStart.ts";
-import type { BoxRecord } from "./BoxLifecycle.ts";
+import { isNotFound, type BoxRecord } from "./BoxLifecycle.ts";
 import { CredentialStore, isValidRepo, type CredentialError } from "./CredentialStore.ts";
 import { sharedSandboxRuntime, type SandboxRuntime } from "./SandboxRuntime.ts";
 import { isSafeBranchName } from "./SessionStart.ts";
@@ -270,10 +270,12 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
           const answer = await Promise.race([
             connect.call(runtime.provider, record.boxId).then(
               (box) => ({ kind: "answered" as const, box }),
-              () => ({ kind: "gone" as const }),
+              // Only "not found" proves the Box is gone; any other refusal keeps it on the books.
+              (cause) =>
+                isNotFound(cause) ? { kind: "gone" as const } : { kind: "unconfirmed" as const },
             ),
-            new Promise<{ kind: "timeout" }>((resolve) => {
-              timer = setTimeout(() => resolve({ kind: "timeout" }), statusTimeoutMs);
+            new Promise<{ kind: "unconfirmed" }>((resolve) => {
+              timer = setTimeout(() => resolve({ kind: "unconfirmed" }), statusTimeoutMs);
             }),
           ]).finally(() => {
             if (timer) clearTimeout(timer);

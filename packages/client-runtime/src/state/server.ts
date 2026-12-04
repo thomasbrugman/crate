@@ -2091,6 +2091,18 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:cloud-credentials:remove-token",
       tag: WS_METHODS.cloudCredentialsRemoveToken,
     }),
+    cloudSessionsList: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-sessions:list",
+      tag: WS_METHODS.cloudSessionsList,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId }) => environmentId,
+      },
+    }),
+    cloudSessionsStop: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-sessions:stop",
+      tag: WS_METHODS.cloudSessionsStop,
+    }),
     listTextGeneratorModels: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:list-text-generator-models",
       tag: WS_METHODS.serverListTextGeneratorModels,

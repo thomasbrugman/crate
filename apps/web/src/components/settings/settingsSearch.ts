@@ -1537,6 +1537,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     environmentOnly: true,
   },
   {
+    id: "cloud-box-running",
+    title: msg("Running cloud boxes"),
+    to: "/settings/cloud-box",
+    searchTerms: [msg("stop delete running box list cap limit cost cloud")],
+    environmentOnly: true,
+  },
+  {
     id: "archive",
     title: msg("Archived threads"),
     to: "/settings/archived",

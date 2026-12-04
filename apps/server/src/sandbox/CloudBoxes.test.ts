@@ -284,6 +284,69 @@ it.effect(
   },
 );
 
+it.effect("stop keeps the Box on the books when the confirming answer never comes", () => {
+  const fake = makeFakeStart();
+  const memory = makeMemoryProvider();
+  let destroyed = false;
+  const provider: CrateSandboxProvider = {
+    ...memory,
+    connect: async (id, options) => {
+      if (destroyed) return new Promise<never>(() => {});
+      const box = await memory.connect!(id, options);
+      return {
+        ...box,
+        destroy: async () => {
+          await box.destroy();
+          destroyed = true;
+        },
+      } as never;
+    },
+  };
+  return withBoxes({ startImpl: fake.impl, provider, statusTimeoutMs: 20 }, ({ service }) =>
+    Effect.gen(function* () {
+      const started = yield* service.start(REQUEST);
+      assert.strictEqual(started.kind, "started");
+      if (started.kind !== "started") return;
+      const error = yield* Effect.flip(service.stop({ sessionId: started.sessionId }));
+      assert.strictEqual(error.reason, "stop-failed");
+      assert.strictEqual((yield* service.list).boxes.length, 1);
+    }),
+  );
+});
+
+it.effect(
+  "stop keeps the Box on the books when the provider fails with something other than not found",
+  () => {
+    const fake = makeFakeStart();
+    const memory = makeMemoryProvider();
+    let destroyed = false;
+    const provider: CrateSandboxProvider = {
+      ...memory,
+      connect: async (id, options) => {
+        if (destroyed) return Promise.reject(new Error("503 unavailable"));
+        const box = await memory.connect!(id, options);
+        return {
+          ...box,
+          destroy: async () => {
+            await box.destroy();
+            destroyed = true;
+          },
+        } as never;
+      },
+    };
+    return withBoxes({ startImpl: fake.impl, provider }, ({ service }) =>
+      Effect.gen(function* () {
+        const started = yield* service.start(REQUEST);
+        assert.strictEqual(started.kind, "started");
+        if (started.kind !== "started") return;
+        const error = yield* Effect.flip(service.stop({ sessionId: started.sessionId }));
+        assert.strictEqual(error.reason, "stop-failed");
+        assert.strictEqual((yield* service.list).boxes.length, 1);
+      }),
+    );
+  },
+);
+
 it.effect("stop and list touch nothing without a Box key", () =>
   Effect.gen(function* () {
     const layer = Layer.effect(
