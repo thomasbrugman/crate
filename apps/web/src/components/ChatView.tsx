@@ -307,6 +307,7 @@ import {
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
+import { CloudBoxSetupDialogHost } from "./chat/CloudBoxSetupDialog";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import {
   BranchRestoreConfirmHost,
@@ -3572,6 +3573,7 @@ export default function ChatView(props: ChatViewProps) {
           state={deviceState}
         />
       )}
+      {embedded ? null : <CloudBoxSetupDialogHost />}
       {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
       <div
         className={cn(

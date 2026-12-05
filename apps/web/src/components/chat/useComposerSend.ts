@@ -1880,6 +1880,7 @@ export function useComposerSend(input: ComposerSendInput) {
         repo: `${identity.owner}/${identity.name}`,
         branch,
         harness: sendContext.selectedProvider,
+        localCwd: draftProject?.workspaceRoot ?? null,
       });
       if (!started) return;
       return sendWithEnvironmentRefreshLatest(...args);
