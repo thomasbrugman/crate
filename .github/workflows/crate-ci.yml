@@ -38,7 +38,9 @@ jobs:
         if: always()
         working-directory: apps/server
         run: |
-          ../../node_modules/.bin/effect-tsgo tsrs --noEmit --singleThreaded > server-tc.log 2>&1; code=$?
+          set +e
+          ../../node_modules/.bin/effect-tsgo tsrs --noEmit --singleThreaded > server-tc.log 2>&1
+          code=$?
           grep -E "error TS" server-tc.log || true
           tail -1 server-tc.log
           exit $code
