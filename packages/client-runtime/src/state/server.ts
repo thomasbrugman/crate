@@ -2111,6 +2111,14 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:cloud-sessions:reopen",
       tag: WS_METHODS.cloudSessionsReopen,
     }),
+    cloudSessionsSetup: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-sessions:setup",
+      tag: WS_METHODS.cloudSessionsSetup,
+    }),
+    cloudSessionsBuildSnapshot: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-sessions:build-snapshot",
+      tag: WS_METHODS.cloudSessionsBuildSnapshot,
+    }),
     listTextGeneratorModels: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:list-text-generator-models",
       tag: WS_METHODS.serverListTextGeneratorModels,

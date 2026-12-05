@@ -32,6 +32,7 @@ import { projectEnvironment } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { beginCloudBoxSetup } from "./cloudBoxSetupFlow";
 import {
   CloudBoxStartGuard,
   cloudBoxCostWarningToast,
@@ -65,6 +66,11 @@ export interface CloudBoxStartRequest {
   readonly repo: string;
   readonly branch: string;
   readonly harness: ProviderDriverKind;
+  /**
+   * Working root of the local project the draft points at, for the T25c copy-back when the
+   * setup button runs. Null when the draft has no local project.
+   */
+  readonly localCwd: string | null;
 }
 
 export function useCloudBoxStart(input: UseCloudBoxStartInput) {
@@ -95,14 +101,29 @@ export function useCloudBoxStart(input: UseCloudBoxStartInput) {
         }
         return false;
       }
-      // Snapshot setup is operator-run; there is no in-app build to send the user to.
-      const outcome = cloudBoxStartOutcome(startResponse.value, { snapshotSetupAvailable: false });
+      // T25c: the setup button is wired (cloudSessions.setup), so noSnapshot offers it.
+      const outcome = cloudBoxStartOutcome(startResponse.value, { snapshotSetupAvailable: true });
       if (outcome.kind === "blocked") {
         toastManager.add(
           stackedThreadToast({
             type: "warning",
             title: outcome.title,
             description: outcome.description,
+            ...(outcome.action === "snapshot-setup"
+              ? {
+                  actionProps: {
+                    children: m(msg("Set up this project")),
+                    onClick: () => {
+                      void beginCloudBoxSetup(primaryEnvironmentId, {
+                        repo: request.repo,
+                        branch: request.branch,
+                        harness: request.harness,
+                        localCwd: request.localCwd,
+                      });
+                    },
+                  },
+                }
+              : {}),
           }),
         );
         return false;
