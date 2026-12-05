@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off
 import { mkdtemp, rm } from "node:fs/promises";
 import * as TestClock from "effect/testing/TestClock";
 import { tmpdir } from "node:os";

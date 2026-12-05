@@ -1,4 +1,4 @@
-// @effect-diagnostics globalConsole:off globalTimers:off globalFetch:off nodeBuiltinImport:off
+// @effect-diagnostics globalConsole:off globalTimers:off globalFetch:off nodeBuiltinImport:off globalDate:off
 // @effect-diagnostics runEffectInsideEffect:off - withStartLock bridges the promise-based
 // setup/build paths onto the Effect start-lock semaphore on purpose; it shares no services.
 /**

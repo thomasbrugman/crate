@@ -7,9 +7,16 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { computeSetupKey } from "./EnvironmentSetup.ts";
 import type { CrateBox, CrateSandboxProvider } from "./SandboxProvider.ts";
-import { SERVER_GIT_ENV, startSession, type SessionStartInput } from "./SessionStart.ts";
+import { SERVER_GIT_ENV, startSession, type SessionStartInput, type SessionStartResult } from "./SessionStart.ts";
+import type { BoxEnvironment } from "./BoxEnvironment.ts";
 import { SnapshotJournal } from "./SnapshotJournal.ts";
 import { SnapshotRegistry, type SnapshotKeyParts } from "./SnapshotRegistry.ts";
+
+/** startSession without deferServerStart always starts the server and returns the environment. */
+const environmentOf = (result: SessionStartResult): BoxEnvironment => {
+  if (result.environment === undefined) throw new Error("expected a started environment");
+  return result.environment;
+};
 
 const dirs: string[] = [];
 async function registryIn() {
@@ -180,11 +187,11 @@ describe("startSession", () => {
     expect(result.stale).toBe(false);
     expect(log.some((line) => line.includes("fromSnapshot:snap-1:"))).toBe(true);
     expect(state.started).toBe(1);
-    expect(result.environment.preview.url).toBe("https://preview.example");
+    expect(environmentOf(result).preview.url).toBe("https://preview.example");
     // Fast path: no install, no setup script.
     expect(log.some((line) => line.includes("pnpm install"))).toBe(false);
     expect(result.timings.slowPathMs).toBeUndefined();
-    await result.environment.stop();
+    await environmentOf(result).stop();
     expect(state.destroyed).toBe(1);
   });
 
@@ -225,7 +232,7 @@ describe("startSession", () => {
     expect(state.restores).toBe(2);
     expect(result.builtSnapshot).toBe(true);
     expect(result.snapshotId).toBe("built-snap");
-    expect(result.environment.preview.url).toBe("https://preview.example");
+    expect(environmentOf(result).preview.url).toBe("https://preview.example");
   });
 
   it("signs Codex in with the OpenAI key from the Box env before the server starts, never in argv", async () => {
@@ -440,7 +447,7 @@ describe("T6 per-branch fallback and stale report", () => {
     expect(log.some((line) => line.includes("fromSnapshot:branch-snap:"))).toBe(true);
     // A pre-T6 entry without stored hashes cannot prove freshness: slow path + stale.
     expect(result.stale).toBe(true);
-    await result.environment.stop();
+    await environmentOf(result).stop();
   });
 
   it("builds when neither the exact key nor the branch pointer has a usable snapshot", async () => {
@@ -450,7 +457,7 @@ describe("T6 per-branch fallback and stale report", () => {
     const result = await startSession(inputFor(provider, registry));
     expect(result.snapshotId).toBe("built-snap");
     expect(result.builtSnapshot).toBe(true);
-    await result.environment.stop();
+    await environmentOf(result).stop();
   });
 
   it("reports stale through onStale (fire-and-forget) and never through a throw", async () => {
@@ -467,7 +474,7 @@ describe("T6 per-branch fallback and stale report", () => {
     );
     expect(result.stale).toBe(true);
     expect(staleCalls).toBe(1);
-    await result.environment.stop();
+    await environmentOf(result).stop();
   });
 
   it("the fallback compares against the snapshot's stored hashes, so drifted deps go slow", async () => {
@@ -498,7 +505,7 @@ describe("T6 per-branch fallback and stale report", () => {
     expect(staleCalls).toBe(1);
     expect(log.some((line) => line.includes("pnpm install --frozen-lockfile"))).toBe(true);
     expect(result.timings.slowPathMs).toBeDefined();
-    await result.environment.stop();
+    await environmentOf(result).stop();
   });
 
   it("the fallback with matching stored hashes skips the slow path", async () => {
@@ -526,7 +533,7 @@ describe("T6 per-branch fallback and stale report", () => {
     expect(staleCalls).toBe(0);
     expect(result.timings.slowPathMs).toBeUndefined();
     expect(log.some((line) => line.includes("pnpm install --frozen-lockfile"))).toBe(false);
-    await result.environment.stop();
+    await environmentOf(result).stop();
   });
 
   it("drops and journals a dead branch pointer instead of re-probing it at every start", async () => {
@@ -545,7 +552,7 @@ describe("T6 per-branch fallback and stale report", () => {
     const record = (await journal.all()).find((r) => r.id === deadId);
     expect(record?.state).toBe("delete-pending");
     expect(record?.deleteAfter).toBeGreaterThan(Date.now());
-    await result.environment.stop();
+    await environmentOf(result).stop();
   });
 
   it("does not call onStale when the checkout matches the key", async () => {
@@ -561,6 +568,6 @@ describe("T6 per-branch fallback and stale report", () => {
     );
     expect(result.stale).toBe(false);
     expect(staleCalls).toBe(0);
-    await result.environment.stop();
+    await environmentOf(result).stop();
   });
 });

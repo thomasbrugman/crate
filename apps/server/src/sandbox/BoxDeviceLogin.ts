@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off extendsNativeError:off globalTimers:off
 /**
  * T29 (design/T29-subscription-login.md): the Codex ChatGPT device login inside a session Box.
  *
