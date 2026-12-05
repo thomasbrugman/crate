@@ -5,7 +5,7 @@ crate runs on your own machine or server. There is no hosted URL. This page says
 ## Status
 
 - **Works now:** the crate server and web UI, run from a laptop or a server, with agent sessions on that same machine (this is T3 Code behavior, unchanged).
-- **Built, not yet connected end to end:** the cloud pieces (Box provider, repo snapshots, credential store, host gateway, session server inside a Box). They are tested, and several were checked against a real Upstash Box, but the server does not yet start a session in a Box from the UI. That needs the remaining wiring tickets (T6 part 4b, T7, and the session step of T3). Until then, nothing here spends Upstash money unless you run the tests that say they use a real Box.
+- **Cloud sessions are wired end to end:** pick "Cloud box" on the new-thread screen and the first send starts a Box for the project's GitHub branch. If the project has no environment snapshot yet, the "Set up this project" button runs the setup agent and builds one after you approve its t3.json. Settings, Cloud box lists the running Boxes and stops them. The paths are tested against the in-memory provider; a final smoke test against a real Upstash Box runs before a release.
 
 ## Run the server
 
@@ -34,23 +34,29 @@ These keep the upstream `T3CODE_*` names on purpose (they are part of the server
 | --------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `T3CODE_HOME`         | Data directory (same as `--base-dir`).                                                                             |
 | `T3CODE_LAN`          | Same as `--lan`.                                                                                                   |
+| `CRATE_BOX_CAP`       | Maximum running Boxes; a start over the cap is refused with a message. Default 5.                                    |
+| `CRATE_BOX_WARN_AT`   | A start shows a cost warning at this many running Boxes, at most once per hour. Default 4.                           |
 | `UPSTASH_BOX_API_KEY` | Upstash Box account key. Read from the server's environment only. Needed for cloud sessions.                       |
 | `GITHUB_TOKEN`        | Set by crate inside a session Box when a token is saved for the repo. Do not set it yourself on the host for this. |
 
 ## Provider keys
 
-crate uses **API keys only**, for every harness (Anthropic and OpenAI). It does not use subscription logins (Claude or ChatGPT sign-in).
+crate uses **API keys only**, for every harness (Anthropic and OpenAI). Until T29 (subscription login) lands, Claude Code and Codex in a Box both need an API key, and subscription logins are not used.
 
-- Keys stay on the host, in the server's secrets directory under the data directory (directory mode 0700, files mode 0600). They are never stored in the cloud.
+- Add and remove keys in Settings, Cloud box. Keys stay on the host, in the server's secrets directory under the data directory (directory mode 0700, files mode 0600). They are never stored in the cloud, and a saved key is never shown again.
 - A key is handed to a session Box when the session starts, as a Box secret. It is not written into the Box's files, and Boxes that hold secrets are never snapshotted.
-- For private repos, save a fine-grained GitHub token for that repo only (read access to contents is enough for cloning; add write if the agent should push). The token goes to the session the same way.
-- There is no settings screen for keys yet. Until the UI exists, the store is used by the server code only (see [credential design](design/T4-credentials.md)). OS keychain support is not built; the file store has the same trust level as the rest of the host's secrets.
+- For private repos, save a fine-grained GitHub token for that repo only, also in Settings, Cloud box (read access to contents is enough for cloning; add write if the agent should push). The token goes to the session the same way.
+- OS keychain support is not built; the file store has the same trust level as the rest of the host's secrets (see [credential design](design/T4-credentials.md)).
 
 ## Upstash Box account
 
 1. Create an Upstash account and a Box API key.
 2. Put the key in `UPSTASH_BOX_API_KEY` for the server process.
-3. Cost: Boxes bill while they run, and snapshots bill for storage until deleted. Idle destroy of session Boxes is inert until a busy probe exists (SPEC addendum 9): `CRATE_IDLE_STOP_MINUTES` is read, but without a probe it changes nothing and the server logs a line saying so at start. The hard age cap (`CRATE_IDLE_STOP_MAX_HOURS`, default 6 hours) does destroy old Boxes. crate deletes only the snapshot ids it recorded itself. Check your Upstash dashboard for anything you made by hand.
+3. Cost: Boxes bill while they run, and snapshots bill for storage until deleted. Session Boxes are small; the setup button's agent Box is large but runs for minutes, so a setup costs cents on pay-as-you-go billing. Idle destroy of session Boxes is inert until a busy probe exists (SPEC addendum 9): `CRATE_IDLE_STOP_MINUTES` is read, but without a probe it changes nothing and the server logs a line saying so at start. The hard age cap (`CRATE_IDLE_STOP_MAX_HOURS`, default 6 hours) does destroy old Boxes - first checkpointing uncommitted work to a `crate-checkpoint/<box id>` branch on the repo (next section). crate deletes only the snapshot ids it recorded itself. Check your Upstash dashboard for anything you made by hand.
+
+### Checkpoint branches
+
+When the age cap destroys a running Box, crate first pushes the Box's working tree to a `crate-checkpoint/<box id>` branch on the project's GitHub repo, so uncommitted work survives. These branches accumulate and are never deleted automatically. Delete them by hand when you have picked up the work, either on GitHub's branches page or with `git push origin --delete crate-checkpoint/<box id>`. The stop button skips the checkpoint and deletes the Box outright.
 
 ## Staying current with upstream
 
@@ -58,4 +64,4 @@ crate uses **API keys only**, for every harness (Anthropic and OpenAI). It does 
 
 ## Known gaps
 
-Still says "T3 Code" in places (server messages, GNOME and GPO names, some locale files). `t3` appears in some CLI docs. No release builds or installers for crate yet, so run it from a checkout.
+Still says "T3 Code" in places (server messages, GNOME and GPO names, some locale files). `t3` appears in some CLI docs. No release builds or installers for crate yet, so run it from a checkout. Per-Box subdomain isolation is deferred (SPEC addendum 12): Box pages share one origin behind the existing CSRF and origin checks today, and per-Box subdomains are a launch blocker - they must land before anyone other than the owner uses crate.
