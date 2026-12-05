@@ -105,6 +105,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.cloudSessionsReopen]: "server",
   [WS_METHODS.cloudSessionsSetup]: "server",
   [WS_METHODS.cloudSessionsBuildSnapshot]: "server",
+  [WS_METHODS.cloudSessionsCompleteLogin]: "server",
   [WS_METHODS.serverGetTraceDiagnostics]: "server",
   [WS_METHODS.serverGetProcessDiagnostics]: "server",
   [WS_METHODS.serverGetHostResources]: "server",

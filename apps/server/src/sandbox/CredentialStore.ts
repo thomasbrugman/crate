@@ -154,13 +154,16 @@ export class CredentialStore extends Context.Service<
     ) => Effect.Effect<void, CredentialError>;
     /**
      * Env var name to value, for one session. Fails with `missing` when the provider key is not
-     * saved. A repo token is included only when one is saved for that repo.
+     * saved, unless `providerOptional` is set (T29: a ChatGPT device login starts with no OpenAI
+     * key; the Box gets the repo token only). A repo token is included only when one is saved
+     * for that repo.
      */
     readonly sessionSecrets: (input: {
       readonly provider: ProviderKeyName;
       readonly repo?: string;
       /** Needed for private-only and public-only token scopes. Unknown matches only `repos` and `all`. */
       readonly repoVisibility?: RepoVisibility;
+      readonly providerOptional?: boolean;
     }) => Effect.Effect<Record<string, string>, CredentialError>;
     /**
      * T25c: the best-matching repo token value only (same T24 scope rules as sessionSecrets),
@@ -630,16 +633,17 @@ export const make = Effect.gen(function* () {
     removeToken,
     openaiLoginMethod,
     setOpenaiLoginMethod,
-    sessionSecrets: ({ provider, repo, repoVisibility }) =>
+    sessionSecrets: ({ provider, repo, repoVisibility, providerOptional }) =>
       Effect.gen(function* () {
         yield* requireProvider(provider);
         const key = yield* readValue(providerSecretName(provider), `provider ${provider}`);
-        if (Option.isNone(key))
+        if (Option.isNone(key) && providerOptional !== true)
           return yield* new CredentialError({
             reason: "missing",
             resource: `provider ${provider}`,
           });
-        const out: Record<string, string> = { [PROVIDER_ENV[provider]]: key.value };
+        const out: Record<string, string> =
+          Option.isSome(key) && key.value !== "" ? { [PROVIDER_ENV[provider]]: key.value } : {};
         if (repo !== undefined) {
           const token = yield* pickRepoToken(repo, repoVisibility);
           if (Option.isSome(token)) out[REPO_TOKEN_ENV] = token.value;

@@ -25,7 +25,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { CloudSessionError } from "@t3tools/contracts";
 import packageJson from "../../package.json" with { type: "json" };
 import type {
@@ -33,6 +33,8 @@ import type {
   CloudBoxSummary,
   CloudSessionBuildSnapshotInput,
   CloudSessionBuildSnapshotResult,
+  CloudSessionCompleteLoginInput,
+  CloudSessionCompleteLoginResult,
   CloudSessionReopenInput,
   CloudSessionReopenResult,
   CloudSessionSetupInput,
@@ -53,7 +55,8 @@ import {
   startCloudSession,
   type CloudSessionStartDeps,
 } from "./CloudSessionStart.ts";
-import { isNotFound, type BoxRecord } from "./BoxLifecycle.ts";
+import { codexLoginOk, deviceLoginFailure } from "./BoxDeviceLogin.ts";
+import { isNotFound, type BoxRecord, type BoxServerSpec } from "./BoxLifecycle.ts";
 import {
   CredentialStore,
   isValidRepo,
@@ -63,7 +66,7 @@ import {
 import { setupEnvironment } from "./EnvironmentSetup.ts";
 import { CRATE_SOURCE_REF, extractSetupScript, makeKeyPartsResolver } from "./KeyPartsResolver.ts";
 import { runSetupForProject } from "./SetupRun.ts";
-import type { CrateBox } from "./SandboxProvider.ts";
+import type { CrateBox, CrateProcess } from "./SandboxProvider.ts";
 import { sharedSandboxRuntime, type SandboxRuntime } from "./SandboxRuntime.ts";
 import { isSafeBranchName } from "./SessionStart.ts";
 
@@ -101,6 +104,14 @@ export class CloudSessions extends Context.Service<
     readonly buildSnapshot: (
       input: CloudSessionBuildSnapshotInput,
     ) => Effect.Effect<CloudSessionBuildSnapshotResult, CloudSessionError>;
+    /**
+     * T29: finish a start that answered `loginRequired` (design/T29-subscription-login.md).
+     * Checks the login with `codex login status` (exit code only), then starts the crate
+     * server and puts the Box on the gateway. A login that cannot complete destroys the Box.
+     */
+    readonly completeLogin: (
+      input: CloudSessionCompleteLoginInput,
+    ) => Effect.Effect<CloudSessionCompleteLoginResult, CloudSessionError>;
     /** The gateway's lookup: only Boxes this server started. */
     readonly resolveBox: (sessionId: string) => GatewayBox | undefined;
     /**
@@ -161,6 +172,12 @@ export interface CloudSessionsOptions {
   readonly setupEnvironmentImpl?: typeof setupEnvironment | undefined;
   /** T25c: tests replace the GitHub-reading resolver to stay off the network. */
   readonly resolveKeyParts?: CloudSessionStartDeps["resolveKeyParts"] | undefined;
+  /** T29: tests replace the device-login begin, the status check and the failure classifier. */
+  readonly beginLogin?: CloudSessionStartDeps["beginLogin"];
+  readonly codexLoginOk?: ((box: CrateBox) => Promise<boolean>) | undefined;
+  readonly deviceLoginFailure?:
+    | ((process: import("./SandboxProvider.ts").CrateProcess) => Promise<"denied" | "expired" | "failed" | undefined>)
+    | undefined;
 }
 
 /**
@@ -315,6 +332,8 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
             sessionSecrets,
             credentialFor,
             resolveKeyParts,
+            loginMethod: () => runPromise(store.openaiLoginMethod()),
+            ...(options.beginLogin ? { beginLogin: options.beginLogin } : {}),
             serverCommand: serverCommand === "" ? undefined : serverCommand,
           },
           {
@@ -327,6 +346,27 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
       // The error name only: a message can echo command output.
       catch: (cause): StartFailure => ({ errorName: errorNameOf(cause) }),
     });
+    if (result.kind === "deviceLogin") {
+      const loginId = `cl_${randomBytes(12).toString("hex")}`;
+      pendingLogins.set(loginId, {
+        sessionId: result.sessionId,
+        boxId: result.boxId,
+        workdir: result.workdir,
+        startedAt: result.startedAt,
+        server: result.server,
+        box: result.box,
+        process: result.login.process,
+        expiresAt: result.login.expiresAt,
+      });
+      return {
+        kind: "loginRequired",
+        loginId,
+        sessionId: result.sessionId,
+        verificationUrl: result.login.verificationUrl,
+        userCode: result.login.userCode,
+        expiresAt: result.login.expiresAt,
+      } satisfies CloudSessionStartResult;
+    }
     if (result.kind !== "started") return result;
     const now = yield* Clock.currentTimeMillis;
     const runningNow = running + 1;
@@ -339,6 +379,21 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
     }
     return result;
   });
+
+  // T29: device logins waiting for the owner's approval, by login id. In memory only: after a
+  // Host restart the entry is gone and completeLogin answers notFound, and the sweep's
+  // loginPending TTL (BoxLifecycle) destroys the Box within the code's lifetime.
+  interface PendingLogin {
+    readonly sessionId: string;
+    readonly boxId: string;
+    readonly workdir: string;
+    readonly startedAt: number;
+    readonly server: BoxServerSpec;
+    readonly box: CrateBox;
+    readonly process: CrateProcess;
+    readonly expiresAt: number;
+  }
+  const pendingLogins = new Map<string, PendingLogin>();
 
   // One start at a time: the cap check and the Box creation are one step.
   const startLock = Semaphore.makeUnsafe(1);
@@ -574,6 +629,108 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
     return { kind: "ready", restarted: true };
   };
 
+  const checkLoginOk = options.codexLoginOk ?? codexLoginOk;
+  const classifyLoginFailure = options.deviceLoginFailure ?? deviceLoginFailure;
+
+  /** T29, design rule 1/4: a login that cannot complete destroys its Box by the handle crate created. */
+  const completeLoginOnce = async (
+    active: SandboxRuntime,
+    loginId: string,
+  ): Promise<CloudSessionCompleteLoginResult> => {
+    const pending = pendingLogins.get(loginId);
+    if (!pending) return { kind: "notFound" };
+    const destroyAndForget = async () => {
+      pendingLogins.delete(loginId);
+      boxes.delete(pending.sessionId);
+      await pending.process.stop().catch(() => undefined);
+      try {
+        await pending.box.destroy();
+      } catch (cause) {
+        if (!(cause instanceof Error && isNotFound(cause))) {
+          console.warn(
+            `crate: could not destroy cloud box ${pending.boxId} after a failed login (${errorNameOf(cause)}); delete it by this id`,
+          );
+        }
+      }
+      await active.lifecycle.drop(pending.sessionId).catch(() => undefined);
+    };
+    const record = (await active.lifecycle.list()).find(
+      (item) => item.sessionId === pending.sessionId,
+    );
+    if (record === undefined) {
+      // The owner stopped the Box (or the sweep reaped an expired one) while the login waited.
+      const reason = Date.now() > pending.expiresAt ? ("expired" as const) : ("stopped" as const);
+      await destroyAndForget();
+      return { kind: "loginFailed", reason };
+    }
+    if (Date.now() > pending.expiresAt) {
+      await destroyAndForget();
+      return { kind: "loginFailed", reason: "expired" };
+    }
+    if (!(await checkLoginOk(pending.box))) {
+      const failure = await classifyLoginFailure(pending.process);
+      if (failure === undefined) return { kind: "loginPending" };
+      await destroyAndForget();
+      return { kind: "loginFailed", reason: failure };
+    }
+    // The owner approved. Mark the record before the server start: if the start fails, the Box
+    // is destroyed below and never left running with a login (design rule 4).
+    await active.lifecycle.completeLogin(pending.sessionId, pending.server);
+    try {
+      await restart(pending.box, {
+        serverCommand: pending.server.command,
+        cwd: pending.server.cwd,
+        ...(pending.server.env ? { env: pending.server.env } : {}),
+      });
+    } catch (cause) {
+      await destroyAndForget();
+      throw cause;
+    }
+    const credential = await credentialFor(pending.sessionId);
+    boxes.set(pending.sessionId, {
+      preview: () => pending.box.preview(BOX_SERVER_PORT),
+      headers: { [BOX_CREDENTIAL_HEADER]: credential },
+    });
+    pendingLogins.delete(loginId);
+    // The cost warning a plain start would have given, decided at completion time.
+    const running = (await active.lifecycle.list()).filter(
+      (item) => item.state === "running",
+    ).length;
+    const now = Date.now();
+    if (running >= warnAt && (lastWarnAt === undefined || now - lastWarnAt >= WARN_INTERVAL_MS)) {
+      lastWarnAt = now;
+      return {
+        kind: "started",
+        sessionId: pending.sessionId,
+        boxId: pending.boxId,
+        startedAt: pending.startedAt,
+        workdir: pending.workdir,
+        costWarning: { running },
+      };
+    }
+    return {
+      kind: "started",
+      sessionId: pending.sessionId,
+      boxId: pending.boxId,
+      startedAt: pending.startedAt,
+      workdir: pending.workdir,
+    };
+  };
+
+  const completeLogin: (typeof CloudSessions)["Service"]["completeLogin"] = (input) => {
+    if (runtime === undefined) return Effect.succeed({ kind: "notFound" });
+    const active = runtime;
+    return Effect.tryPromise({
+      try: () => completeLoginOnce(active, input.loginId),
+      catch: (cause): StartFailure => ({ errorName: errorNameOf(cause) }),
+    }).pipe(
+      Effect.tapError((failure) =>
+        Effect.logWarning("Cloud login completion failed", { error: failure.errorName }),
+      ),
+      Effect.mapError(() => new CloudSessionError({ reason: "login-failed" })),
+    );
+  };
+
   // Single-flight per session id: two racing reopens of a dead Box would otherwise both start
   // the server.
   const reopenInFlight = new Map<string, Promise<CloudSessionReopenResult>>();
@@ -715,6 +872,7 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
     reopen,
     setup,
     buildSnapshot,
+    completeLogin,
     resolveBox: (id) => boxes.get(id),
     dropGatewayEntry: (id) => void boxes.delete(id),
   });

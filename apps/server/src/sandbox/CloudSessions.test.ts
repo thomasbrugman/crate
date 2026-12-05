@@ -7,6 +7,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -280,6 +281,8 @@ it.effect("setup is single-flight per repo+branch", () =>
         env: {},
         provider: makeMemoryProvider(),
       });
+      const entered = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
       const layer = Layer.effect(
         CloudSessions.CloudSessions,
         CloudSessions.make({
@@ -287,7 +290,12 @@ it.effect("setup is single-flight per repo+branch", () =>
           serverCommand: "crate serve",
           setupImpl: () => {
             calls += 1;
-            return new Promise(() => {}) as never;
+            entered.resolve();
+            return gate.promise.then(() => ({
+              kind: "setup-complete" as const,
+              t3Json: T3_JSON,
+              changed: true,
+            }));
           },
         }),
       ).pipe(
@@ -300,10 +308,19 @@ it.effect("setup is single-flight per repo+branch", () =>
       );
       const context = yield* Layer.build(layer);
       const single = yield* CloudSessions.CloudSessions.pipe(Effect.provideContext(context));
-      yield* Effect.forkChild(single.setup(REQUEST).pipe(Effect.ignore));
-      yield* Effect.forkChild(single.setup(REQUEST).pipe(Effect.ignore));
+      // No TestClock timing games: wait until the first setup is inside setupImpl (its
+      // single-flight entry is registered before that point), then start the second and
+      // check it joins the in-flight run instead of starting another one.
+      const first = yield* Effect.forkChild(Effect.result(single.setup(REQUEST)));
+      yield* Effect.promise(() => entered.promise);
+      const second = yield* Effect.forkChild(Effect.result(single.setup(REQUEST)));
       yield* TestClock.adjust(50);
       assert.strictEqual(calls, 1);
+      gate.resolve();
+      const firstResult = yield* Fiber.join(first);
+      const secondResult = yield* Fiber.join(second);
+      assert.strictEqual(firstResult._tag, "Success");
+      assert.strictEqual(secondResult._tag, "Success");
     }),
   ),
 );
@@ -479,5 +496,237 @@ it.effect("T29: the box list carries the holdsLogin and loginPending flags of ea
     assert.isUndefined(plain?.loginPending);
     assert.isTrue(login?.holdsLogin);
     assert.isTrue(login?.loginPending);
+  }).pipe(Effect.scoped),
+);
+
+// ---- T29: the device login two-step start ----
+
+const LOGIN_BOX_ID = "box-login-1";
+
+const makeLoginStartImpl = (tracking: { destroyed: string[] }) =>
+  (async (
+    deps: import("./CloudSessionStart.ts").CloudSessionStartDeps,
+    _request: import("./CloudSessionStart.ts").CloudStartRequest,
+  ) => {
+    const box: import("./SandboxProvider.ts").CrateBox = {
+      id: LOGIN_BOX_ID,
+      start: async () => ({ name: "p", logs: async () => "", stop: async () => undefined }),
+      preview: async () => ({ url: "https://preview.example", headers: {} }),
+      run: async () => ({ ok: true, stdout: "", stderr: "" }),
+      writeFile: async () => undefined,
+      readFile: async () => {
+        throw new Error("no reads");
+      },
+      snapshot: async () => {
+        throw new Error("never snapshot");
+      },
+      paused: false,
+      pause: async () => undefined,
+      resume: async () => undefined,
+      destroy: async () => {
+        tracking.destroyed.push(LOGIN_BOX_ID);
+      },
+    };
+    const sessionId = "cs_login1";
+    await deps.lifecycle.register(sessionId, box, {
+      repo: "acme/app",
+      branch: "main",
+      holdsLogin: true,
+      loginPending: true,
+    });
+    return {
+      kind: "deviceLogin" as const,
+      sessionId,
+      boxId: LOGIN_BOX_ID,
+      workdir: "/workspace/repo",
+      startedAt: 1_000,
+      server: { command: "crate serve", cwd: "/workspace/repo" },
+      box,
+      login: {
+        process: { name: "codex-login", logs: async () => "", stop: async () => undefined },
+        verificationUrl: "https://auth.openai.com/codex/device",
+        userCode: "ABCD-1234",
+        expiresAt: Date.now() + 60_000,
+      },
+    };
+  }) as typeof import("./CloudSessionStart.ts").startCloudSession;
+
+it.effect("T29: start answers loginRequired and completeLogin starts the session", () =>
+  withService(
+    {
+      runtime: true,
+      extra: {
+        startImpl: makeLoginStartImpl({ destroyed: [] }),
+        codexLoginOk: async () => true,
+        restartServerInBox: (async () => ({
+          preview: { url: "https://preview.example", headers: {} },
+          logs: async () => "",
+          stop: async () => undefined,
+        })) as never,
+      },
+    },
+    (service) =>
+      Effect.gen(function* () {
+        const result = yield* service.start({ ...REQUEST, harness: "codex" });
+        assert.strictEqual(result.kind, "loginRequired");
+        if (result.kind !== "loginRequired") return;
+        assert.strictEqual(result.sessionId, "cs_login1");
+        assert.strictEqual(result.userCode, "ABCD-1234");
+        // The waiting Box is listed with its flags.
+        const listed = yield* service.list;
+        const waiting = listed.boxes.find((box) => box.sessionId === "cs_login1");
+        assert.isTrue(waiting?.holdsLogin);
+        assert.isTrue(waiting?.loginPending);
+        // The owner approves: the session starts and the record is complete.
+        const done = yield* service.completeLogin({ loginId: result.loginId });
+        assert.strictEqual(done.kind, "started");
+        const after = yield* service.list;
+        const finished = after.boxes.find((box) => box.sessionId === "cs_login1");
+        assert.isTrue(finished?.holdsLogin);
+        assert.isUndefined(finished?.loginPending);
+        assert.isDefined(service.resolveBox("cs_login1"));
+        // A second completion finds nothing.
+        assert.strictEqual((yield* service.completeLogin({ loginId: result.loginId })).kind, "notFound");
+      }),
+  ),
+);
+
+/** T29: a service over a pending-login start, with test seams wired by closure. */
+const withLoginService = <A, E, R>(
+  seams: {
+    loginOk: () => Promise<boolean>;
+    failure?: () => Promise<"denied" | "expired" | "failed" | undefined>;
+    destroyed: string[];
+  },
+  body: (service: CloudSessions.CloudSessions["Service"]) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const dir = yield* Effect.promise(() => mkdtemp(join(tmpdir(), "crate-cloudsessions-")));
+    yield* Effect.addFinalizer(() =>
+      Effect.promise(() => rm(dir, { recursive: true, force: true })),
+    );
+    const runtime = createSandboxRuntime({
+      stateDir: dir,
+      env: {},
+      provider: makeMemoryProvider(),
+    });
+    if (!runtime) throw new Error("createSandboxRuntime returned no runtime");
+    const layer = Layer.effect(
+      CloudSessions.CloudSessions,
+      CloudSessions.make({
+        runtime,
+        serverCommand: "crate serve",
+        startImpl: makeLoginStartImpl({ destroyed: seams.destroyed }),
+        codexLoginOk: seams.loginOk,
+        ...(seams.failure ? { deviceLoginFailure: seams.failure } : {}),
+        restartServerInBox: (async () => ({
+          preview: { url: "https://preview.example", headers: {} },
+          logs: async () => "",
+          stop: async () => undefined,
+        })) as never,
+      }),
+    ).pipe(
+      Layer.provideMerge(CredentialStore.layer),
+      Layer.provideMerge(ServerSecretStore.layer),
+      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "crate-cloudsessions-" })),
+      Layer.provideMerge(platform()),
+    );
+    const context = yield* Layer.build(layer);
+    const service = yield* CloudSessions.CloudSessions.pipe(Effect.provideContext(context));
+    return yield* body(service);
+  }).pipe(Effect.scoped);
+
+it.effect("T29: completeLogin waits while the owner decides, then a denial destroys the Box", () => {
+  let denied = false;
+  const destroyed: string[] = [];
+  return withLoginService(
+    {
+      destroyed,
+      loginOk: async () => false,
+      failure: async () => (denied ? "denied" : undefined),
+    },
+    (service) =>
+      Effect.gen(function* () {
+        const result = yield* service.start({ ...REQUEST, harness: "codex" });
+        if (result.kind !== "loginRequired") throw new Error("expected loginRequired");
+        assert.strictEqual(
+          (yield* service.completeLogin({ loginId: result.loginId })).kind,
+          "loginPending",
+        );
+        assert.strictEqual((yield* service.list).boxes.length, 1);
+        denied = true;
+        const failed = yield* service.completeLogin({ loginId: result.loginId });
+        assert.deepStrictEqual(failed, { kind: "loginFailed", reason: "denied" });
+        assert.deepStrictEqual(destroyed, [LOGIN_BOX_ID]);
+        assert.strictEqual((yield* service.list).boxes.length, 0);
+        assert.strictEqual(
+          (yield* service.completeLogin({ loginId: result.loginId })).kind,
+          "notFound",
+        );
+      }),
+  );
+});
+
+it.effect("T29: an owner stop while the login waits answers stopped and destroys nothing twice", () => {
+  const destroyed: string[] = [];
+  return withLoginService({ destroyed, loginOk: async () => true }, (service) =>
+    Effect.gen(function* () {
+      const result = yield* service.start({ ...REQUEST, harness: "codex" });
+      if (result.kind !== "loginRequired") throw new Error("expected loginRequired");
+      const stopped = yield* service.stop({ sessionId: result.sessionId });
+      assert.strictEqual(stopped.kind, "stopped");
+      const failed = yield* service.completeLogin({ loginId: result.loginId });
+      assert.deepStrictEqual(failed, { kind: "loginFailed", reason: "stopped" });
+    }),
+  );
+});
+
+it.effect("T29: an expired code destroys the Box", () =>
+  Effect.gen(function* () {
+    const dir = yield* Effect.promise(() => mkdtemp(join(tmpdir(), "crate-cloudsessions-")));
+    yield* Effect.addFinalizer(() =>
+      Effect.promise(() => rm(dir, { recursive: true, force: true })),
+    );
+    const runtime = createSandboxRuntime({
+      stateDir: dir,
+      env: {},
+      provider: makeMemoryProvider(),
+    });
+    if (!runtime) throw new Error("createSandboxRuntime returned no runtime");
+    const destroyed: string[] = [];
+    const expiredStart = (async (deps: never, request: never) => {
+      const base = await makeLoginStartImpl({ destroyed })(deps, request);
+      if (base.kind !== "deviceLogin") return base;
+      return { ...base, login: { ...base.login, expiresAt: Date.now() - 1_000 } };
+    }) as typeof import("./CloudSessionStart.ts").startCloudSession;
+    const layer = Layer.effect(
+      CloudSessions.CloudSessions,
+      CloudSessions.make({
+        runtime,
+        serverCommand: "crate serve",
+        startImpl: expiredStart,
+        codexLoginOk: async () => true,
+        restartServerInBox: (async () => ({
+          preview: { url: "https://preview.example", headers: {} },
+          logs: async () => "",
+          stop: async () => undefined,
+        })) as never,
+      }),
+    ).pipe(
+      Layer.provideMerge(CredentialStore.layer),
+      Layer.provideMerge(ServerSecretStore.layer),
+      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "crate-cloudsessions-" })),
+      Layer.provideMerge(platform()),
+    );
+    const context = yield* Layer.build(layer);
+    const service = yield* CloudSessions.CloudSessions.pipe(Effect.provideContext(context));
+    const result = yield* service.start({ ...REQUEST, harness: "codex" });
+    if (result.kind !== "loginRequired") throw new Error("expected loginRequired");
+    assert.deepStrictEqual(yield* service.completeLogin({ loginId: result.loginId }), {
+      kind: "loginFailed",
+      reason: "expired",
+    });
+    assert.deepStrictEqual(destroyed, [LOGIN_BOX_ID]);
+    assert.strictEqual((yield* service.list).boxes.length, 0);
   }).pipe(Effect.scoped),
 );

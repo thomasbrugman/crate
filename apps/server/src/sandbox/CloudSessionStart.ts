@@ -17,8 +17,15 @@ import { createHmac, randomBytes } from "node:crypto";
 
 import type { GatewayBox } from "./BoxGateway.ts";
 import { BOX_SERVER_PORT } from "./BoxEnvironment.ts";
-import type { BoxLifecycle } from "./BoxLifecycle.ts";
-import { isValidRepo, type ProviderKeyName, type RepoVisibility } from "./CredentialStore.ts";
+import { beginCodexDeviceLogin, DeviceLoginError, type DeviceLoginBegin } from "./BoxDeviceLogin.ts";
+import type { BoxLifecycle, BoxServerSpec } from "./BoxLifecycle.ts";
+import {
+  isValidRepo,
+  PROVIDER_ENV,
+  type OpenaiLoginMethod,
+  type ProviderKeyName,
+  type RepoVisibility,
+} from "./CredentialStore.ts";
 import type { CrateBox, CrateSandboxProvider } from "./SandboxProvider.ts";
 import { BOX_CREDENTIAL_ENV, startSession, type SessionStartResult } from "./SessionStart.ts";
 import type { SnapshotJournal } from "./SnapshotJournal.ts";
@@ -72,7 +79,29 @@ export type CloudStartResult =
   /** The repo has no ready Environment snapshot. The UI offers the setup prompt. */
   | { readonly kind: "noSnapshot" }
   /** The server has nothing to start the crate server with in a Box (T25 design, "Build"). */
-  | { readonly kind: "notConfigured"; readonly reason: "server-command" };
+  | { readonly kind: "notConfigured"; readonly reason: "server-command" }
+  /**
+   * T29: the device login could not begin. `device-code-disabled`: the owner must enable
+   * device-code sign-in in his ChatGPT security settings first. The Box was destroyed.
+   */
+  | { readonly kind: "loginUnavailable"; readonly reason: "device-code-disabled" | "failed" };
+
+/**
+ * T29, internal: the Box is up with the checkout done and the device login is waiting for the
+ * owner. CloudSessions stores the pending entry and answers `loginRequired`; this variant never
+ * reaches the wire.
+ */
+export interface DeviceLoginPendingStart {
+  readonly kind: "deviceLogin";
+  readonly sessionId: string;
+  readonly boxId: string;
+  readonly workdir: string;
+  readonly startedAt: number;
+  /** How the crate server will be started once the login completes (T26c spec). */
+  readonly server: BoxServerSpec;
+  readonly box: CrateBox;
+  readonly login: DeviceLoginBegin;
+}
 
 /** Thrown by the `buildSnapshot` hook: a session start never builds a snapshot. */
 class SnapshotGoneError extends Error {
@@ -102,7 +131,16 @@ export interface CloudSessionStartDeps {
     readonly provider: ProviderKeyName;
     readonly repo: string;
     readonly repoVisibility?: RepoVisibility;
+    /** T29: a ChatGPT device login starts with no OpenAI key; the Box gets the repo token only. */
+    readonly providerOptional?: boolean;
   }) => Promise<Record<string, string>>;
+  /**
+   * T29: the owner's OpenAI login choice (CredentialStore.openaiLoginMethod). Absent means
+   * `apiKey`, the shipped path.
+   */
+  readonly loginMethod?: () => Promise<OpenaiLoginMethod>;
+  /** T29: tests replace the device-login begin so no CLI runs. */
+  readonly beginLogin?: (box: CrateBox) => Promise<DeviceLoginBegin>;
   /**
    * Key parts for the branch's current head, plus the project's setup script string when it has
    * one (the registry key is derived from both). Throws when the head cannot be resolved.
@@ -178,7 +216,7 @@ const isMissingKey = (cause: unknown): boolean =>
 export async function startCloudSession(
   deps: CloudSessionStartDeps,
   request: CloudStartRequest,
-): Promise<CloudStartResult> {
+): Promise<CloudStartResult | DeviceLoginPendingStart> {
   if (!isCloudHarness(request.harness)) {
     return { kind: "harnessUnavailable", harness: request.harness };
   }
@@ -186,6 +224,10 @@ export async function startCloudSession(
     throw new Error("repo must be owner/name");
   }
   const provider = CLOUD_HARNESS_KEYS[request.harness];
+  // T29: the login choice is the owner's setting, not a per-start input (design rule 7). It
+  // applies to Codex only; Claude stays on API keys until Anthropic answers in writing.
+  const method: OpenaiLoginMethod =
+    provider === "openai" ? ((await deps.loginMethod?.()) ?? "apiKey") : "apiKey";
 
   let secrets: Record<string, string>;
   try {
@@ -193,11 +235,15 @@ export async function startCloudSession(
       provider,
       repo: request.repo,
       ...(request.repoVisibility ? { repoVisibility: request.repoVisibility } : {}),
+      providerOptional: method === "chatgpt",
     });
   } catch (cause) {
     if (isMissingKey(cause)) return { kind: "missingKey", provider };
     throw cause;
   }
+  // T29 design rule 7: the device login runs only with ChatGPT selected AND no API key saved.
+  // A saved key wins, so an owner with both never leaves the shipped path by accident.
+  const useDeviceLogin = method === "chatgpt" && secrets[PROVIDER_ENV.openai] === undefined;
 
   if (deps.serverCommand === undefined) {
     return { kind: "notConfigured", reason: "server-command" };
@@ -227,6 +273,7 @@ export async function startCloudSession(
       secrets: { ...secrets, [BOX_CREDENTIAL_ENV]: credential },
       branch: request.branch,
       serverCommand: deps.serverCommand,
+      ...(useDeviceLogin ? { deferServerStart: true } : {}),
       ...(deps.journal ? { journal: deps.journal } : {}),
       ...(deps.readyTimeoutMs ? { readyTimeoutMs: deps.readyTimeoutMs } : {}),
       ...(deps.onStale ? { onStale: () => deps.onStale?.(request.repo, request.branch) } : {}),
@@ -240,6 +287,28 @@ export async function startCloudSession(
   const box: CrateBox = started.box;
   let registered = false;
   try {
+    if (useDeviceLogin) {
+      // T29: the Box is recorded before the login begins, so the cap counts it and the sweep
+      // reaps an abandoned one. Its crate server starts only when the login completes.
+      await deps.lifecycle.register(sessionId, box, {
+        repo,
+        branch: request.branch,
+        holdsLogin: true,
+        loginPending: true,
+      });
+      registered = true;
+      const login = await (deps.beginLogin ?? beginCodexDeviceLogin)(box);
+      return {
+        kind: "deviceLogin",
+        sessionId,
+        boxId: box.id ?? "",
+        workdir: keyParts.workdir,
+        startedAt: (deps.now ?? Date.now)(),
+        server: started.server,
+        box,
+        login,
+      };
+    }
     await deps.lifecycle.register(sessionId, box, {
       repo,
       branch: request.branch,
@@ -252,6 +321,9 @@ export async function startCloudSession(
     });
   } catch (cause) {
     await discardBox(deps, box, sessionId, registered);
+    if (cause instanceof DeviceLoginError) {
+      return { kind: "loginUnavailable", reason: cause.reason };
+    }
     throw cause;
   }
   return {
