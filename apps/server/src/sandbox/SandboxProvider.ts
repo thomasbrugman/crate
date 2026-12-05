@@ -90,6 +90,11 @@ export interface CrateCreateOptions {
    * pass secrets through `CrateStartOptions.env`: that is written to disk in plain text.
    */
   readonly secrets?: Record<string, string>;
+  /**
+   * T25c: the Box's resource size, for providers with a size capability (Upstash). Providers
+   * without one (the in-memory provider) ignore it. Default is the provider's ("small").
+   */
+  readonly size?: "small" | "medium" | "large";
 }
 
 export interface CrateSandboxProvider {
@@ -346,11 +351,16 @@ export function makeMemoryProvider(): CrateSandboxProvider {
 
 /** Upstash Box, the first real provider. Reads UPSTASH_BOX_API_KEY from the environment. */
 export function makeUpstashProvider(): CrateSandboxProvider {
-  const createWith = async (input: { from?: string; secrets?: Record<string, string> }) => {
+  const createWith = async (input: {
+    from?: string;
+    secrets?: Record<string, string>;
+    size?: "small" | "medium" | "large";
+  }) => {
     const { upstash } = await import("@opencoredev/sandbox-sdk/upstash");
     const sdkBox = await createSandbox(upstash(), {
       ...(input.from ? { from: input.from } : {}),
       ...(input.secrets ? { secrets: input.secrets } : {}),
+      ...(input.size ? { size: input.size } : {}),
     });
     // The sandbox-sdk snapshot capability takes no name; the seam keeps `name` for the
     // host-side snapshot registry (T5), which maps snapshot keys to the returned ids.
@@ -368,9 +378,17 @@ export function makeUpstashProvider(): CrateSandboxProvider {
       // A reconnected box is treated as secret-carrying: it can never be snapshotted.
       return wrapBox(sdkBox, async (_name) => (await sdkBox.snapshot()).id, { hasSecrets: true });
     },
-    create: (options) => createWith({ ...(options?.secrets ? { secrets: options.secrets } : {}) }),
+    create: (options) =>
+      createWith({
+        ...(options?.secrets ? { secrets: options.secrets } : {}),
+        ...(options?.size ? { size: options.size } : {}),
+      }),
     fromSnapshot: (id, options) =>
-      createWith({ from: id, ...(options?.secrets ? { secrets: options.secrets } : {}) }),
+      createWith({
+        from: id,
+        ...(options?.secrets ? { secrets: options.secrets } : {}),
+        ...(options?.size ? { size: options.size } : {}),
+      }),
     hasSnapshot: async (id) => {
       // The Upstash API has no snapshot lookup, so probe: create a throwaway box from the
       // snapshot and delete it right away. A missing snapshot throws.

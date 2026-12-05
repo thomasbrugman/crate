@@ -2921,6 +2921,8 @@ export const layerWsRpc = (
         [WS_METHODS.cloudCredentialsRemoveToken]: (input) =>
           cloudCredentials.removeToken(input.id).pipe(Effect.mapError(toCloudCredentialError)),
         [WS_METHODS.cloudSessionsStart]: (input) => cloudSessions.start(input),
+        [WS_METHODS.cloudSessionsSetup]: (input) => cloudSessions.setup(input),
+        [WS_METHODS.cloudSessionsBuildSnapshot]: (input) => cloudSessions.buildSnapshot(input),
         [WS_METHODS.cloudSessionsList]: (_input) => cloudSessions.list,
         [WS_METHODS.cloudSessionsStop]: (input) => cloudSessions.stop(input),
         [WS_METHODS.cloudSessionsReopen]: (input) => cloudSessions.reopen(input),

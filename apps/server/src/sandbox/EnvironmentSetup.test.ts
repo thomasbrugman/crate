@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,7 +43,9 @@ const keyParts: SnapshotKeyParts = {
   workdir: "/workspace/repo",
 };
 
-function recordingProvider(opts: { failScan?: boolean; failClone?: boolean; hasSnapshots?: boolean } = {}) {
+function recordingProvider(
+  opts: { failScan?: boolean; failClone?: boolean; hasSnapshots?: boolean } = {},
+) {
   const log: string[] = [];
   const files: Array<{ path: string; contents: string }> = [];
   const state = { destroyed: 0, created: 0 };
@@ -63,7 +66,12 @@ function recordingProvider(opts: { failScan?: boolean; failClone?: boolean; hasS
         return { ok: true, stdout: "lockhash  pnpm-lock.yaml\n", stderr: "" };
       }
       if (command.includes("sha256sum") && command.includes("t3.json")) {
-        return { ok: true, stdout: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  /workspace/repo/t3.json\n", stderr: "" };
+        // When an overlay was written, the hash is of the OVERLAY content (as on disk).
+        const overlay = files.find((file) => file.path === "/workspace/repo/t3.json");
+        const hash = overlay
+          ? createHash("sha256").update(overlay.contents, "utf8").digest("hex")
+          : "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        return { ok: true, stdout: `${hash}  /workspace/repo/t3.json\n`, stderr: "" };
       }
       return { ok: true, stdout: "", stderr: "" };
     },
@@ -146,21 +154,29 @@ describe("setupEnvironment", () => {
     expect(log[0]).toBe("create:null");
     const everything = log.join("\n") + files.map((file) => file.contents).join("\n");
     expect(everything.split(TOKEN).length - 1).toBe(2);
-    expect(files.some((file) => file.path === "/tmp/crate-git-token" && file.contents === TOKEN)).toBe(true);
+    expect(
+      files.some((file) => file.path === "/tmp/crate-git-token" && file.contents === TOKEN),
+    ).toBe(true);
 
     // Clone auth: credential helpers cleared, helper pinned to github.com, prompt disabled,
     // URL built from the repo name, detached checkout of the full SHA.
     const cloneRun = log.find((line) => line.includes(" clone "));
     expect(cloneRun).toContain("GIT_TERMINAL_PROMPT=0");
     expect(cloneRun).toContain("-c credential.helper=");
-    expect(cloneRun).toContain("credential.https://github.com.helper=!/tmp/crate-git-credential.sh");
+    expect(cloneRun).toContain(
+      "credential.https://github.com.helper=!/tmp/crate-git-credential.sh",
+    );
     expect(cloneRun).toContain("clone -- 'https://github.com/acme/app.git' '/workspace/repo'");
     expect(log.some((line) => line.includes(`checkout --detach '${SHA}'`))).toBe(true);
 
     // The key is verified against the checkout, the scan runs before the clone snapshot, the
     // build box starts from it, the clone snapshot is deleted, both boxes are destroyed.
-    expect(log.some((line) => line.includes("sha256sum") && line.includes("pnpm-lock.yaml"))).toBe(true);
-        const scan = log.findIndex((line) => line.startsWith("clone:run:") && line.includes("sh /tmp/crate-scan.sh"));
+    expect(log.some((line) => line.includes("sha256sum") && line.includes("pnpm-lock.yaml"))).toBe(
+      true,
+    );
+    const scan = log.findIndex(
+      (line) => line.startsWith("clone:run:") && line.includes("sh /tmp/crate-scan.sh"),
+    );
     const cloneSnap = log.findIndex((line) => line.startsWith("clone:snapshot:"));
     expect(scan).toBeGreaterThan(-1);
     expect(scan).toBeLessThan(cloneSnap);
@@ -170,6 +186,30 @@ describe("setupEnvironment", () => {
     expect(log).toContain("build:run:cd '/workspace/repo' && pnpm setup:project");
     expect(state.destroyed).toBe(2);
     expect(state.created).toBe(1);
+  });
+
+  it("T25c: writes the owner-approved t3.json overlay before the key check", async () => {
+    const { provider, log, files } = recordingProvider();
+    const registry = await registryIn();
+    const overlay =
+      '{"scripts":[{"name":"Setup","command":"pnpm install","runOnWorktreeCreate":true}]}';
+    const overlayHash = createHash("sha256").update(overlay, "utf8").digest("hex");
+    const result = await setupEnvironment(
+      inputFor(provider, registry, {
+        keyParts: { ...keyParts, setupScriptHash: overlayHash },
+        t3JsonOverlay: overlay,
+      }),
+    );
+    expect(result.reused).toBe(false);
+    const written = files.find((file) => file.path === "/workspace/repo/t3.json");
+    expect(written?.contents).toBe(overlay);
+    // Order: checkout, then the overlay write, then the t3.json hash check.
+    const checkoutIdx = log.findIndex((line) => line.includes("checkout --detach"));
+    const writeIdx = log.findIndex((line) => line.includes("write:/workspace/repo/t3.json"));
+    const hashIdx = log.findIndex((line) => line.includes("sha256sum") && line.includes("t3.json"));
+    expect(checkoutIdx).toBeGreaterThanOrEqual(0);
+    expect(writeIdx).toBeGreaterThan(checkoutIdx);
+    expect(hashIdx).toBeGreaterThan(writeIdx);
   });
 
   it("reuses the registered snapshot when the provider still has it", async () => {
@@ -248,12 +288,16 @@ describe("setupEnvironment", () => {
     expect(err1.message).toMatch(/owner\/name/);
     expect(err1.message).not.toContain("rm -rf");
     const err2 = await failureOf(() =>
-      setupEnvironment(inputFor(provider, registry, { keyParts: { ...keyParts, commitSha: "abc" } })),
+      setupEnvironment(
+        inputFor(provider, registry, { keyParts: { ...keyParts, commitSha: "abc" } }),
+      ),
     );
     expect(err2.message).toMatch(/40-hex/);
     const err3 = await failureOf(() =>
       setupEnvironment(
-        inputFor(provider, registry, { keyParts: { ...keyParts, workdir: "/workspace/$(whoami)" } }),
+        inputFor(provider, registry, {
+          keyParts: { ...keyParts, workdir: "/workspace/$(whoami)" },
+        }),
       ),
     );
     expect(err3.message).toMatch(/workdir/);
@@ -393,9 +437,7 @@ describe("T6 journal, force, retention and sweep", () => {
     const { provider } = uuidProvider();
     const registry = await registryIn();
     const journal = await journalIn();
-    const result = await setupEnvironment(
-      inputFor(provider, registry, { journal }),
-    );
+    const result = await setupEnvironment(inputFor(provider, registry, { journal }));
     const records = await journal.all();
     expect(records).toEqual([
       { id: result.snapshotId, state: "ready", createdAt: expect.any(Number) },
@@ -427,9 +469,7 @@ describe("T6 journal, force, retention and sweep", () => {
     const registry = await registryIn();
     const journal = await journalIn();
     const sha2 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const first = await setupEnvironment(
-      inputFor(provider, registry, { journal, keepReady: 1 }),
-    );
+    const first = await setupEnvironment(inputFor(provider, registry, { journal, keepReady: 1 }));
     const second = await setupEnvironment(
       inputFor(provider, registry, {
         journal,
@@ -443,9 +483,7 @@ describe("T6 journal, force, retention and sweep", () => {
     const old = (await journal.all()).find((r) => r.id === first.snapshotId);
     expect(old?.state).toBe("delete-pending");
     // The per-branch pointer aims at the newer build.
-    expect((await registry.resolveBranch("acme/app", "main"))?.snapshotId).toBe(
-      second.snapshotId,
-    );
+    expect((await registry.resolveBranch("acme/app", "main"))?.snapshotId).toBe(second.snapshotId);
   });
 
   it("the sweeper deletes only due journaled ids, one by one, and forgets them", async () => {
@@ -550,9 +588,7 @@ describe("T6 journal, force, retention and sweep", () => {
     expect((await registry.get(result.key))?.snapshotId).toBe(result.snapshotId);
     // The journal keeps the stale `building` state; the id is registry-referenced, so the
     // sweep never collects it, and the warning says what happened.
-    expect(
-      (await journal.all()).find((r) => r.id === result.snapshotId)?.state,
-    ).toBe("building");
+    expect((await journal.all()).find((r) => r.id === result.snapshotId)?.state).toBe("building");
     expect(warnings.some((line) => line.includes("mark the new snapshot ready"))).toBe(true);
   });
 
@@ -569,9 +605,7 @@ describe("T6 journal, force, retention and sweep", () => {
     await registry.set("some-key", { snapshotId: referenced, createdAt: 1 });
     await sweepSnapshots(provider, journal, { registry });
     expect(deleted).toEqual([crashed]);
-    expect((await journal.all()).map((r) => r.id).sort()).toEqual(
-      [referenced, young].sort(),
-    );
+    expect((await journal.all()).map((r) => r.id).sort()).toEqual([referenced, young].sort());
   });
 
   it("a not-found delete counts as success and is forgotten", async () => {
@@ -616,9 +650,7 @@ describe("T6 journal, force, retention and sweep", () => {
     }
     expect(calls).toBe(MAX_DELETE_ATTEMPTS);
     expect(warnings.some((line) => line.includes(id))).toBe(true);
-    expect((await journal.all()).find((r) => r.id === id)?.attempts).toBe(
-      MAX_DELETE_ATTEMPTS,
-    );
+    expect((await journal.all()).find((r) => r.id === id)?.attempts).toBe(MAX_DELETE_ATTEMPTS);
   });
 
   it("stores the build's key hashes in the registry entry for the branch fallback", async () => {
@@ -632,4 +664,3 @@ describe("T6 journal, force, retention and sweep", () => {
     });
   });
 });
-

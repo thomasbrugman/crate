@@ -141,6 +141,15 @@ export class CredentialStore extends Context.Service<
       /** Needed for private-only and public-only token scopes. Unknown matches only `repos` and `all`. */
       readonly repoVisibility?: RepoVisibility;
     }) => Effect.Effect<Record<string, string>, CredentialError>;
+    /**
+     * T25c: the best-matching repo token value only (same T24 scope rules as sessionSecrets),
+     * without requiring a provider key. The snapshot build's key-parts resolver reads GitHub
+     * with it; a secret-free build Box never sees it. None when no token matches.
+     */
+    readonly repoToken: (input: {
+      readonly repo: string;
+      readonly repoVisibility?: RepoVisibility;
+    }) => Effect.Effect<Option.Option<string>, CredentialError>;
   }
 >()("t3/sandbox/CredentialStore") {}
 
@@ -464,6 +473,28 @@ export const make = Effect.gen(function* () {
     }
   };
 
+  /**
+   * The best-matching token for one repo (T24): most specific scope wins (a repo list, then
+   * private or public, then all), ties go to the newest. A legacy per-repo token is a
+   * `repos: [repo]` token with no creation time, so it ranks with the lists, oldest.
+   */
+  const pickRepoToken = (repo: string, repoVisibility?: RepoVisibility) =>
+    Effect.gen(function* () {
+      yield* requireRepo(repo);
+      const name = normalizeRepo(repo);
+      const candidates = (yield* listTokens)
+        .filter((t) => scopeMatches(t.scope, name, repoVisibility))
+        .sort((a, b) => scopeRank(b.scope) - scopeRank(a.scope) || b.createdAt - a.createdAt);
+      const legacy = yield* readValue(repoSecretName(name), `repo ${name}`);
+      const topRank = candidates[0] === undefined ? 0 : scopeRank(candidates[0].scope);
+      if (Option.isSome(legacy) && topRank < 3) return legacy;
+      if (candidates[0] !== undefined) {
+        const picked = yield* readValue(tokenSecretName(candidates[0].id), "token");
+        if (Option.isSome(picked)) return picked;
+      }
+      return legacy;
+    });
+
   return CredentialStore.of({
     setProviderKey: (provider, value) =>
       requireProvider(provider).pipe(
@@ -563,26 +594,12 @@ export const make = Effect.gen(function* () {
           });
         const out: Record<string, string> = { [PROVIDER_ENV[provider]]: key.value };
         if (repo !== undefined) {
-          yield* requireRepo(repo);
-          const name = normalizeRepo(repo);
-          // Most specific scope wins (a repo list, then private or public, then all), ties go to the newest.
-          const candidates = (yield* listTokens)
-            .filter((t) => scopeMatches(t.scope, name, repoVisibility))
-            .sort((a, b) => scopeRank(b.scope) - scopeRank(a.scope) || b.createdAt - a.createdAt);
-          const legacy = yield* readValue(repoSecretName(name), `repo ${name}`);
-          // A legacy per-repo token is a `repos: [repo]` token with no creation time, so it ranks with the lists, oldest.
-          const topRank = candidates[0] === undefined ? 0 : scopeRank(candidates[0].scope);
-          if (Option.isSome(legacy) && topRank < 3) {
-            out[REPO_TOKEN_ENV] = legacy.value;
-          } else if (candidates[0] !== undefined) {
-            const picked = yield* readValue(tokenSecretName(candidates[0].id), "token");
-            if (Option.isSome(picked)) out[REPO_TOKEN_ENV] = picked.value;
-          } else if (Option.isSome(legacy)) {
-            out[REPO_TOKEN_ENV] = legacy.value;
-          }
+          const token = yield* pickRepoToken(repo, repoVisibility);
+          if (Option.isSome(token)) out[REPO_TOKEN_ENV] = token.value;
         }
         return out;
       }),
+    repoToken: ({ repo, repoVisibility }) => pickRepoToken(repo, repoVisibility),
   });
 });
 
