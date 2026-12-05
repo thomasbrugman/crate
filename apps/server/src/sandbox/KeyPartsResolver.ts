@@ -127,13 +127,25 @@ export const makeKeyPartsResolver = (deps: KeyPartsResolverDeps) => {
     ref: string,
   ): Promise<Uint8Array | undefined> => {
     const data = (await api(repo, `/contents/${path}?ref=${encodeURIComponent(ref)}`)) as
-      | { content?: unknown; encoding?: unknown }
+      | { content?: unknown; encoding?: unknown; sha?: unknown }
       | undefined;
     if (data === undefined) return undefined;
-    if (typeof data.content !== "string" || data.encoding !== "base64") {
+    let encoded = data;
+    if (
+      data.encoding === "none" &&
+      typeof data.sha === "string" &&
+      /^[0-9a-f]{40}$/.test(data.sha)
+    ) {
+      // The contents API serves no body for files over 1 MB (encoding "none"); the git blob
+      // API serves up to 100 MB, by the blob sha the contents answer already carries.
+      const blob = (await api(repo, `/git/blobs/${data.sha}`)) as typeof data | undefined;
+      if (blob === undefined) throw new Error("github-read-failed");
+      encoded = blob;
+    }
+    if (typeof encoded.content !== "string" || encoded.encoding !== "base64") {
       throw new Error("github-read-failed");
     }
-    const bytes = new Uint8Array(Buffer.from(data.content.replaceAll("\n", ""), "base64"));
+    const bytes = new Uint8Array(Buffer.from(encoded.content.replaceAll("\n", ""), "base64"));
     if (bytes.byteLength > MAX_FILE_BYTES) throw new Error("github-read-failed");
     return bytes;
   };
