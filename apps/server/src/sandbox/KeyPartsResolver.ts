@@ -40,8 +40,11 @@ const FETCH_TIMEOUT_MS = 15_000;
 export const DEFAULT_WORKDIR = "/workspace/repo";
 
 /**
- * The pinned crate source the build Box installs the crate server from (option 1). Unproven
- * until the smoke test; bump the ref when the Box image or the server build changes.
+ * SMOKE-TEST PENDING: the crate source the build Box installs the crate server from (option 1).
+ * Two open problems to settle in the smoke test, not before: "main" is a moving branch, not a
+ * pinned ref, and the clone is plain https with no credential helper, so it works only while
+ * the repo is public. Both must be fixed (pin a sha/tag, wire the helper) before this can
+ * serve a private or released install.
  */
 export const CRATE_SOURCE_REF = "main";
 export const CRATE_SERVER_INSTALL_COMMAND =

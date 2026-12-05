@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalConsole:off
 /**
  * Ticket T25c (design/T25c-setup-button.md, SPEC addendum 7): the setup button. When a start
  * answers `noSnapshot`, the owner can run a standardized setup prompt in a large Box; the agent
@@ -9,8 +9,10 @@
  * (CloudSessions.buildSnapshot). The prompt is fixed and carries no secrets.
  *
  * The agent Box is the one place besides a session Box that holds a provider key. Accepted risk
- * and bounds are in the design note: fine-grained read-only repo token, no other secrets in the
- * Box, a 20-minute wall-clock cap, and destroy-in-finally.
+ * and bounds are in the design note: no other secrets in the Box, a 20-minute wall-clock cap,
+ * and destroy-in-finally. The repo token is the T24 best-matching token, the same one a start
+ * would use; crate does not verify a token's scopes, so it MAY have write scope even though the
+ * setup flow never pushes (the t3.json comes back as a file, not a commit).
  */
 import { randomBytes } from "node:crypto";
 
@@ -158,7 +160,14 @@ export const runSetupForProject = async (
   // never snapshotted; the lifecycle record below is what the cap and the sweep see.
   const box = await deps.provider.create({ secrets, size: "large" });
   const setupId = `setup_${(deps.newId ?? (() => randomBytes(12).toString("hex")))()}`;
-  await deps.lifecycle.register(setupId, box, { repo, branch: request.branch });
+  try {
+    await deps.lifecycle.register(setupId, box, { repo, branch: request.branch });
+  } catch (cause) {
+    // register threw: the Box holds the owner's keys but has no record the sweep can see.
+    // Destroy it by handle, now (same guard as CloudSessionStart's discardBox).
+    await box.destroy().catch(() => undefined);
+    throw cause;
+  }
   try {
     await box.writeFile(HELPER_PATH, SESSION_CREDENTIAL_HELPER_SCRIPT);
     await runStep(box, `chmod 700 ${HELPER_PATH}`, "helper setup", stepTimeoutMs);
@@ -194,6 +203,12 @@ export const runSetupForProject = async (
     };
   } finally {
     // The stop path destroys by the recorded id and never checkpoints (this Box has no server).
-    await deps.lifecycle.stop(setupId).catch(() => undefined);
+    await deps.lifecycle.stop(setupId).catch((cause) => {
+      console.warn(
+        "crate: could not destroy the setup box after the run " +
+          `(${cause instanceof Error ? cause.constructor.name : "unknown"}); ` +
+          "the sweep retries it, or delete it by its id",
+      );
+    });
   }
 };

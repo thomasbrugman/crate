@@ -111,6 +111,30 @@ describe("runSetupForProject", () => {
     expect(created).toEqual([]);
   });
 
+  it("destroys the Box by handle when lifecycle.register throws after create", async () => {
+    const { box, isDestroyed } = fakeBox({});
+    const { created, provider } = fakeProvider(box);
+    const lifecycle = await makeLifecycle(provider);
+    // Force the register step to fail (a Box without an id is refused by BoxLifecycle).
+    const failure = await runSetupForProject(
+      {
+        provider,
+        lifecycle: {
+          ...lifecycle,
+          register: () => Promise.reject(new Error("registry full")),
+        } as unknown as typeof lifecycle,
+        sessionSecrets,
+      },
+      request,
+    ).then(
+      () => "resolved",
+      (error: Error) => error.message,
+    );
+    expect(failure).toBe("registry full");
+    expect(created.length).toBe(1);
+    expect(isDestroyed()).toBe(true);
+  });
+
   it("answers missingKey when the provider key is not saved", async () => {
     const { box } = fakeBox({});
     const { created, provider } = fakeProvider(box);

@@ -1,4 +1,6 @@
 // @effect-diagnostics globalConsole:off globalTimers:off globalFetch:off nodeBuiltinImport:off
+// @effect-diagnostics runEffectInsideEffect:off - withStartLock bridges the promise-based
+// setup/build paths onto the Effect start-lock semaphore on purpose; it shares no services.
 /**
  * Ticket T25a (2/2): the server's cloud session service (design/T25-cloud-thread.md).
  *
@@ -341,6 +343,28 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
   // One start at a time: the cap check and the Box creation are one step.
   const startLock = Semaphore.makeUnsafe(1);
 
+  /**
+   * Run promise-based work under the start lock, so a setup or a snapshot build cannot pass
+   * the cap check while a start (or another setup/build) is between its own check and create.
+   * The wrapped outcome rides the success channel, so a rejection is rethrown untouched.
+   */
+  const withStartLock = async <A>(work: () => Promise<A>): Promise<A> => {
+    const outcome = await Effect.runPromise(
+      startLock.withPermits(1)(
+        // The outcome rides the success channel: a rejection is data here, rethrown below.
+        Effect.promise(async () => {
+          try {
+            return { ok: true as const, value: await work() };
+          } catch (cause) {
+            return { ok: false as const, cause };
+          }
+        }),
+      ),
+    );
+    if (!outcome.ok) throw outcome.cause;
+    return outcome.value;
+  };
+
   const start: (typeof CloudSessions)["Service"]["start"] = (input) => {
     if (!isValidRepo(input.repo) || !isSafeBranchName(input.branch)) {
       return Effect.fail(new CloudSessionError({ reason: "invalid-request" }));
@@ -583,22 +607,28 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
   const setupOnce = async (input: CloudSessionSetupInput): Promise<CloudSessionSetupResult> => {
     const active = runtime;
     if (active === undefined) return { kind: "notConfigured", reason: "box-key" };
-    const recorded = await active.lifecycle.list();
-    const running = recorded.filter((record) => record.state === "running").length;
-    if (running >= cap) return { kind: "capReached", cap, running };
-    return (options.setupImpl ?? runSetupForProject)(
-      {
-        provider: active.provider,
-        lifecycle: active.lifecycle,
-        sessionSecrets,
-      },
-      {
-        repo: input.repo,
-        branch: input.branch,
-        harness: input.harness,
-        ...(input.repoVisibility ? { repoVisibility: input.repoVisibility } : {}),
-      },
-    );
+    // Under the start lock: the cap check and the Box creation (inside the setup run) are one
+    // step, like a start's. The lock is held for the whole run because the create happens
+    // inside it; the hold is bounded by the run's 20-minute wall-clock cap, and setups are
+    // owner-triggered and rare.
+    return withStartLock(async () => {
+      const recorded = await active.lifecycle.list();
+      const running = recorded.filter((record) => record.state === "running").length;
+      if (running >= cap) return { kind: "capReached", cap, running };
+      return (options.setupImpl ?? runSetupForProject)(
+        {
+          provider: active.provider,
+          lifecycle: active.lifecycle,
+          sessionSecrets,
+        },
+        {
+          repo: input.repo,
+          branch: input.branch,
+          harness: input.harness,
+          ...(input.repoVisibility ? { repoVisibility: input.repoVisibility } : {}),
+        },
+      );
+    });
   };
 
   const setup: (typeof CloudSessions)["Service"]["setup"] = (input) => {
@@ -645,22 +675,27 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
         if (input.t3Json.length > 64 * 1024) throw new Error("t3.json is too large");
         const setupScript = extractSetupScript(input.t3Json);
         if (setupScript === undefined) throw new Error("t3.json declares no Setup script");
-        const recorded = await active.lifecycle.list();
-        const running = recorded.filter((record) => record.state === "running").length;
-        if (running >= cap) return { kind: "capReached", cap, running };
-        const resolved = await resolveKeyParts(input.repo, input.branch);
-        const gitToken = await tokenForRepo(input.repo);
-        await (options.setupEnvironmentImpl ?? setupEnvironment)({
-          provider: active.provider,
-          registry: active.registry,
-          // The approved content's hash, so the key covers exactly what the build writes in.
-          keyParts: { ...resolved.keyParts, setupScriptHash: sha256Hex(input.t3Json) },
-          ...(gitToken ? { gitToken } : {}),
-          setupScript,
-          t3JsonOverlay: input.t3Json,
-          ...(active.journal ? { journal: active.journal } : {}),
+        // Under the start lock: the cap check and the build Box's creation (inside
+        // setupEnvironment) are one step, like a start's. The hold lasts the build (install
+        // plus snapshot), and builds are owner-triggered and rare.
+        return withStartLock(async () => {
+          const recorded = await active.lifecycle.list();
+          const running = recorded.filter((record) => record.state === "running").length;
+          if (running >= cap) return { kind: "capReached", cap, running };
+          const resolved = await resolveKeyParts(input.repo, input.branch);
+          const gitToken = await tokenForRepo(input.repo);
+          await (options.setupEnvironmentImpl ?? setupEnvironment)({
+            provider: active.provider,
+            registry: active.registry,
+            // The approved content's hash, so the key covers exactly what the build writes in.
+            keyParts: { ...resolved.keyParts, setupScriptHash: sha256Hex(input.t3Json) },
+            ...(gitToken ? { gitToken } : {}),
+            setupScript,
+            t3JsonOverlay: input.t3Json,
+            ...(active.journal ? { journal: active.journal } : {}),
+          });
+          return { kind: "built" } as const;
         });
-        return { kind: "built" };
       },
       catch: (cause): StartFailure => ({ errorName: errorNameOf(cause) }),
     }).pipe(
