@@ -639,17 +639,25 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
   ): Promise<CloudSessionCompleteLoginResult> => {
     const pending = pendingLogins.get(loginId);
     if (!pending) return { kind: "notFound" };
-    const destroyAndForget = async () => {
+    const destroyAndForget = async (destroyBox = true) => {
       pendingLogins.delete(loginId);
       boxes.delete(pending.sessionId);
       await pending.process.stop().catch(() => undefined);
+      if (!destroyBox) {
+        await active.lifecycle.drop(pending.sessionId).catch(() => undefined);
+        return;
+      }
       try {
         await pending.box.destroy();
       } catch (cause) {
         if (!(cause instanceof Error && isNotFound(cause))) {
+          // Keep the record: a Box whose destroy failed still exists (and after a completed
+          // login it holds that login). While it stays loginPending the TTL sweep retries the
+          // destroy; otherwise it stays on the owner's list, stoppable by id.
           console.warn(
             `crate: could not destroy cloud box ${pending.boxId} after a failed login (${errorNameOf(cause)}); delete it by this id`,
           );
+          return;
         }
       }
       await active.lifecycle.drop(pending.sessionId).catch(() => undefined);
@@ -658,9 +666,10 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
       (item) => item.sessionId === pending.sessionId,
     );
     if (record === undefined) {
-      // The owner stopped the Box (or the sweep reaped an expired one) while the login waited.
+      // The owner stopped the Box (or the sweep reaped an expired one) while the login
+      // waited, so the Box is already destroyed; only the bookkeeping is left.
       const reason = Date.now() > pending.expiresAt ? ("expired" as const) : ("stopped" as const);
-      await destroyAndForget();
+      await destroyAndForget(false);
       return { kind: "loginFailed", reason };
     }
     if (Date.now() > pending.expiresAt) {
@@ -717,11 +726,24 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
     };
   };
 
+  // Single-flight per login id: two racing completions would both pass the pending check and
+  // both restart the server in the same Box, and a failing one would destroy the other's Box.
+  const completeLoginInFlight = new Map<string, Promise<CloudSessionCompleteLoginResult>>();
   const completeLogin: (typeof CloudSessions)["Service"]["completeLogin"] = (input) => {
     if (runtime === undefined) return Effect.succeed({ kind: "notFound" });
     const active = runtime;
     return Effect.tryPromise({
-      try: () => completeLoginOnce(active, input.loginId),
+      try: () => {
+        const existing = completeLoginInFlight.get(input.loginId);
+        if (existing) return existing;
+        const promise = completeLoginOnce(active, input.loginId);
+        completeLoginInFlight.set(input.loginId, promise);
+        promise.then(
+          () => completeLoginInFlight.delete(input.loginId),
+          () => completeLoginInFlight.delete(input.loginId),
+        );
+        return promise;
+      },
       catch: (cause): StartFailure => ({ errorName: errorNameOf(cause) }),
     }).pipe(
       Effect.tapError((failure) =>

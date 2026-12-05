@@ -597,6 +597,7 @@ const withLoginService = <A, E, R>(
     loginOk: () => Promise<boolean>;
     failure?: () => Promise<"denied" | "expired" | "failed" | undefined>;
     destroyed: string[];
+    restarts?: string[];
   },
   body: (service: CloudSessions.CloudSessions["Service"]) => Effect.Effect<A, E, R>,
 ) =>
@@ -619,11 +620,14 @@ const withLoginService = <A, E, R>(
         startImpl: makeLoginStartImpl({ destroyed: seams.destroyed }),
         codexLoginOk: seams.loginOk,
         ...(seams.failure ? { deviceLoginFailure: seams.failure } : {}),
-        restartServerInBox: (async () => ({
-          preview: { url: "https://preview.example", headers: {} },
-          logs: async () => "",
-          stop: async () => undefined,
-        })) as never,
+        restartServerInBox: (async () => {
+          seams.restarts?.push(LOGIN_BOX_ID);
+          return {
+            preview: { url: "https://preview.example", headers: {} },
+            logs: async () => "",
+            stop: async () => undefined,
+          };
+        }) as never,
       }),
     ).pipe(
       Layer.provideMerge(CredentialStore.layer),
@@ -667,6 +671,46 @@ it.effect("T29: completeLogin waits while the owner decides, then a denial destr
   );
 });
 
+it.effect("T29: two overlapping completeLogin calls share one completion", () => {
+  const destroyed: string[] = [];
+  const restarts: string[] = [];
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  return withLoginService(
+    {
+      destroyed,
+      restarts,
+      loginOk: () => {
+        entered.resolve();
+        return gate.promise.then(() => true);
+      },
+    },
+    (service) =>
+      Effect.gen(function* () {
+        const result = yield* service.start({ ...REQUEST, harness: "codex" });
+        if (result.kind !== "loginRequired") throw new Error("expected loginRequired");
+        const first = yield* Effect.forkChild(
+          Effect.result(service.completeLogin({ loginId: result.loginId })),
+        );
+        // Wait until the first call is inside the login check: its single-flight entry is
+        // registered before that point, so the second call must join it.
+        yield* Effect.promise(() => entered.promise);
+        const second = yield* Effect.forkChild(
+          Effect.result(service.completeLogin({ loginId: result.loginId })),
+        );
+        yield* TestClock.adjust(50);
+        gate.resolve();
+        const firstResult = yield* Fiber.join(first);
+        const secondResult = yield* Fiber.join(second);
+        assert.strictEqual(firstResult._tag, "Success");
+        assert.strictEqual(secondResult._tag, "Success");
+        // One completion: one server restart, and nothing destroyed.
+        assert.deepStrictEqual(restarts, [LOGIN_BOX_ID]);
+        assert.deepStrictEqual(destroyed, []);
+      }),
+  );
+});
+
 it.effect("T29: an owner stop while the login waits answers stopped and destroys nothing twice", () => {
   const destroyed: string[] = [];
   return withLoginService({ destroyed, loginOk: async () => true }, (service) =>
@@ -677,6 +721,9 @@ it.effect("T29: an owner stop while the login waits answers stopped and destroys
       assert.strictEqual(stopped.kind, "stopped");
       const failed = yield* service.completeLogin({ loginId: result.loginId });
       assert.deepStrictEqual(failed, { kind: "loginFailed", reason: "stopped" });
+      // The stop destroyed the Box through the lifecycle; the failed completion cleans up
+      // bookkeeping only and never touches the login Box's handle again.
+      assert.deepStrictEqual(destroyed, []);
     }),
   );
 });
