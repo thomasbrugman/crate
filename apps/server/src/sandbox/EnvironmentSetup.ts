@@ -24,7 +24,8 @@ import {
   type SnapshotRegistry,
 } from "./SnapshotRegistry.ts";
 
-export const DEFAULT_WORKDIR = "/workspace/repo";
+/** Under the Box's working directory: a snapshot is documented to keep /workspace/home, and the first smoke run found /workspace/repo missing after a restore. */
+export const DEFAULT_WORKDIR = "/workspace/home/repo";
 
 const HELPER_PATH = "/tmp/crate-git-credential.sh";
 const SCAN_PATH = "/tmp/crate-scan.sh";

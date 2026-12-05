@@ -108,7 +108,7 @@ describe("makeKeyPartsResolver", () => {
       CRATE_SERVER_INSTALL_COMMAND,
     ]);
     expect(keyParts.setupScriptHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(keyParts.workdir).toBe("/workspace/repo");
+    expect(keyParts.workdir).toBe("/workspace/home/repo");
     expect(keyParts.providerAccount).toBe("account-hash");
     expect(setupScript).toBe("pnpm install");
     expect(t3Json).toBe(T3);
