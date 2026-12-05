@@ -2920,6 +2920,10 @@ export const layerWsRpc = (
             ),
         [WS_METHODS.cloudCredentialsRemoveToken]: (input) =>
           cloudCredentials.removeToken(input.id).pipe(Effect.mapError(toCloudCredentialError)),
+        [WS_METHODS.cloudCredentialsSetOpenaiLogin]: (input) =>
+          cloudCredentials
+            .setOpenaiLoginMethod(input.method)
+            .pipe(Effect.mapError(toCloudCredentialError)),
         [WS_METHODS.cloudSessionsStart]: (input) => cloudSessions.start(input),
         [WS_METHODS.cloudSessionsSetup]: (input) => cloudSessions.setup(input),
         [WS_METHODS.cloudSessionsBuildSnapshot]: (input) => cloudSessions.buildSnapshot(input),

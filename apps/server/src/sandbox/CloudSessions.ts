@@ -418,6 +418,8 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
                 branch: record.branch,
                 startedAt: record.createdAt,
                 status: await statusOf(runtime, record),
+                ...(record.holdsLogin ? { holdsLogin: true } : {}),
+                ...(record.loginPending ? { loginPending: true } : {}),
               })),
             );
             return {

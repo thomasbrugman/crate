@@ -3208,6 +3208,7 @@ const cloudCredentialTags = [
   WS_METHODS.cloudCredentialsRemoveProviderKey,
   WS_METHODS.cloudCredentialsSaveToken,
   WS_METHODS.cloudCredentialsRemoveToken,
+  WS_METHODS.cloudCredentialsSetOpenaiLogin,
   WS_METHODS.cloudSessionsStart,
   WS_METHODS.cloudSessionsList,
   WS_METHODS.cloudSessionsStop,
@@ -3296,6 +3297,9 @@ it.effect(
           value: DUMMY_KEY,
         }).pipe(Effect.flip),
         client[WS_METHODS.cloudCredentialsRemoveToken]({ id: "abcd1234" }).pipe(Effect.flip),
+        client[WS_METHODS.cloudCredentialsSetOpenaiLogin]({ method: "chatgpt" }).pipe(
+          Effect.flip,
+        ),
         client[WS_METHODS.cloudSessionsStart]({
           repo: "acme/app",
           branch: "main",
@@ -3317,7 +3321,7 @@ it.effect(
       ]);
       assert.deepEqual(
         refused.map((error) => error._tag),
-        Array.from({ length: 11 }, () => "EnvironmentAuthorizationError"),
+        Array.from({ length: 12 }, () => "EnvironmentAuthorizationError"),
       );
       assert.isFalse(JSON.stringify(refused).includes(DUMMY_KEY));
     }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
@@ -3344,6 +3348,7 @@ it.effect(
         });
         const summary = yield* client[WS_METHODS.cloudCredentialsSummary]({});
         assert.deepEqual(summary, {
+          openaiLogin: "apiKey",
           providers: [{ name: "anthropic", last4: "abcd" }],
           tokens: [
             {
@@ -3375,6 +3380,7 @@ it.effect(
         yield* client[WS_METHODS.cloudCredentialsRemoveToken]({ id: saved.id });
         yield* client[WS_METHODS.cloudCredentialsRemoveProviderKey]({ provider: "anthropic" });
         assert.deepEqual(yield* client[WS_METHODS.cloudCredentialsSummary]({}), {
+          openaiLogin: "apiKey",
           providers: [],
           tokens: [],
         });

@@ -36,6 +36,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.cloudCredentialsRemoveProviderKey]: AuthSettingsWriteScope,
   [WS_METHODS.cloudCredentialsSaveToken]: AuthSettingsWriteScope,
   [WS_METHODS.cloudCredentialsRemoveToken]: AuthSettingsWriteScope,
+  // The OpenAI login choice steers how a Box signs in; it is a setting, never a secret.
+  [WS_METHODS.cloudCredentialsSetOpenaiLogin]: AuthSettingsWriteScope,
   // Starting a cloud Box spends the saved keys and the Box account.
   [WS_METHODS.cloudSessionsStart]: AuthSettingsWriteScope,
   // Setup runs an agent with the saved keys; buildSnapshot builds what the owner approved.

@@ -52,6 +52,17 @@ export const CloudBoxSummary = Schema.Struct({
   branch: Schema.String,
   startedAt: Schema.Number,
   status: Schema.Literals(["running", "paused", "unknown"]),
+  /**
+   * T29: the Box holds a ChatGPT (Codex) login. It is never snapshotted or paused, and its
+   * stop text tells the owner to disconnect the session in ChatGPT settings. Absent on
+   * records from before T29.
+   */
+  holdsLogin: Schema.optional(Schema.Boolean),
+  /**
+   * T29: the Box was created for a device login the owner has not completed yet. It counts
+   * against the cap and the sweep destroys it when the login expires. Absent before T29.
+   */
+  loginPending: Schema.optional(Schema.Boolean),
 });
 export type CloudBoxSummary = typeof CloudBoxSummary.Type;
 

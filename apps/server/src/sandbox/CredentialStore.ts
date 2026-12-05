@@ -18,6 +18,15 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 
 export type ProviderKeyName = "anthropic" | "openai";
 
+/**
+ * T29 (design/T29-subscription-login.md): how Codex in a Box authenticates. `apiKey` is the
+ * shipped path; `chatgpt` runs the official CLI's device login in the Box when no OpenAI key
+ * is saved. Claude has no such choice yet and stays on API keys.
+ */
+export type OpenaiLoginMethod = "apiKey" | "chatgpt";
+export const isOpenaiLoginMethod = (value: string): value is OpenaiLoginMethod =>
+  value === "apiKey" || value === "chatgpt";
+
 /** Env var name inside the Box for each provider key. */
 export const PROVIDER_ENV: Record<ProviderKeyName, string> = {
   anthropic: "ANTHROPIC_API_KEY",
@@ -80,11 +89,15 @@ export interface CredentialSummary {
     readonly scope: TokenScope;
     readonly last4?: string;
   }>;
+  /** T29: how Codex in a Box signs in. Default `apiKey`. */
+  readonly openaiLogin: OpenaiLoginMethod;
 }
 
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const INDEX_NAME = "crate-credential-index";
 const TOKEN_INDEX_NAME = "crate-token-index";
+/** T29: the OpenAI login choice, stored as the plain word "apiKey" or "chatgpt". */
+const OPENAI_LOGIN_METHOD_NAME = "crate-openai-login-method";
 const TOKEN_ID_PATTERN = /^[a-z0-9]{8}$/;
 const LEGACY_ID_PREFIX = "repo:";
 const MAX_LABEL = 80;
@@ -131,6 +144,14 @@ export class CredentialStore extends Context.Service<
     }) => Effect.Effect<string, CredentialError>;
     /** Remove a scoped token by id, or a legacy per-repo token by its `repo:<owner/name>` id. */
     readonly removeToken: (id: string) => Effect.Effect<void, CredentialError>;
+    /**
+     * T29: the owner's OpenAI login choice (`apiKey` default). Not a secret, but stored in the
+     * same data file so the choice travels with the keys it modifies.
+     */
+    readonly openaiLoginMethod: () => Effect.Effect<OpenaiLoginMethod, CredentialError>;
+    readonly setOpenaiLoginMethod: (
+      method: OpenaiLoginMethod,
+    ) => Effect.Effect<void, CredentialError>;
     /**
      * Env var name to value, for one session. Fails with `missing` when the provider key is not
      * saved. A repo token is included only when one is saved for that repo.
@@ -495,6 +516,29 @@ export const make = Effect.gen(function* () {
       return legacy;
     });
 
+  // T29: the OpenAI login choice. A missing entry means `apiKey` (the shipped path). A value
+  // that is neither word is corrupt: it is never silently replaced (same discipline as the index).
+  const openaiLoginMethod: CredentialStoreService["openaiLoginMethod"] = () =>
+    secrets.get(OPENAI_LOGIN_METHOD_NAME).pipe(
+      Effect.mapError(storage("openai login method")),
+      Effect.flatMap((found) => {
+        if (Option.isNone(found)) return Effect.succeed("apiKey" as const);
+        const value = decoder.decode(found.value).trim();
+        if (isOpenaiLoginMethod(value)) return Effect.succeed(value);
+        return Effect.fail(
+          new CredentialError({
+            reason: "storage",
+            resource: "openai login method (unreadable, not overwritten)",
+          }),
+        );
+      }),
+    );
+
+  const setOpenaiLoginMethod: CredentialStoreService["setOpenaiLoginMethod"] = (method) =>
+    secrets
+      .set(OPENAI_LOGIN_METHOD_NAME, encoder.encode(method))
+      .pipe(Effect.mapError(storage("openai login method")));
+
   return CredentialStore.of({
     setProviderKey: (provider, value) =>
       requireProvider(provider).pipe(
@@ -579,10 +623,13 @@ export const make = Effect.gen(function* () {
                 ...last4(e.last4),
               })),
           ],
+          openaiLogin: yield* openaiLoginMethod(),
         };
       }),
     saveToken,
     removeToken,
+    openaiLoginMethod,
+    setOpenaiLoginMethod,
     sessionSecrets: ({ provider, repo, repoVisibility }) =>
       Effect.gen(function* () {
         yield* requireProvider(provider);

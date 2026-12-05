@@ -439,3 +439,34 @@ it.effect(
       }),
     ),
 );
+
+it.effect("the OpenAI login choice defaults to apiKey, round-trips, and shows in the summary", () =>
+  fresh(
+    Effect.gen(function* () {
+      const store = yield* CredentialStore.CredentialStore;
+      assert.strictEqual(yield* store.openaiLoginMethod(), "apiKey");
+      assert.strictEqual((yield* store.summary()).openaiLogin, "apiKey");
+      yield* store.setOpenaiLoginMethod("chatgpt");
+      assert.strictEqual(yield* store.openaiLoginMethod(), "chatgpt");
+      assert.strictEqual((yield* store.summary()).openaiLogin, "chatgpt");
+      yield* store.setOpenaiLoginMethod("apiKey");
+      assert.strictEqual(yield* store.openaiLoginMethod(), "apiKey");
+    }),
+  ),
+);
+
+it.effect("an unknown OpenAI login value fails loudly and is not overwritten", () =>
+  fresh(
+    Effect.gen(function* () {
+      const store = yield* CredentialStore.CredentialStore;
+      const raw = yield* ServerSecretStore.ServerSecretStore;
+      const garbage = new TextEncoder().encode("oauth-elsewhere");
+      yield* raw.set("crate-openai-login-method", garbage);
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(store.openaiLoginMethod())));
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(store.summary())));
+      // The setter still wins over the corrupt value: the owner chose again.
+      yield* store.setOpenaiLoginMethod("chatgpt");
+      assert.strictEqual(yield* store.openaiLoginMethod(), "chatgpt");
+    }),
+  ),
+);
