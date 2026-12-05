@@ -100,6 +100,33 @@ describe("cloudBoxStartOutcome", () => {
     );
   });
 
+  it("maps the T29 login answers to honest stopgaps until the sign-in dialog lands", () => {
+    expect(
+      cloudBoxStartOutcome(
+        {
+          kind: "loginRequired",
+          loginId: "l1",
+          sessionId: "cs_login1",
+          verificationUrl: "https://auth.openai.com/codex/device",
+          userCode: "ABCD-1234",
+          expiresAt: Date.now() + 60_000,
+        },
+        noSetup,
+      ),
+    ).toMatchObject({
+      kind: "blocked",
+      title: "ChatGPT sign-in needs an app update",
+      action: "cloud-settings",
+    });
+    expect(
+      cloudBoxStartOutcome({ kind: "loginUnavailable", reason: "device-code-disabled" }, noSetup),
+    ).toMatchObject({
+      kind: "blocked",
+      title: "ChatGPT sign-in is not available here",
+      action: "cloud-settings",
+    });
+  });
+
   it("maps notConfigured to a host message naming the missing piece", () => {
     expect(
       cloudBoxStartOutcome({ kind: "notConfigured", reason: "box-key" }, noSetup),

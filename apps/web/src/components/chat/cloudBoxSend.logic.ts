@@ -82,6 +82,23 @@ export function cloudBoxStartOutcome(
         description: resolve(msg("Stop one in Settings, Cloud box.")),
         action: "cloud-settings",
       };
+    case "loginRequired":
+      // T29 slice C replaces this with the sign-in dialog that shows the URL and code.
+      return {
+        kind: "blocked",
+        title: resolve(msg("ChatGPT sign-in needs an app update")),
+        description: resolve(
+          msg("This app version cannot show the sign-in code yet. Add an OpenAI API key in Settings to start a cloud box."),
+        ),
+        action: "cloud-settings",
+      };
+    case "loginUnavailable":
+      return {
+        kind: "blocked",
+        title: resolve(msg("ChatGPT sign-in is not available here")),
+        description: resolve(msg("Add an OpenAI API key in Settings to start a cloud box.")),
+        action: "cloud-settings",
+      };
     case "notConfigured":
       return {
         kind: "blocked",
