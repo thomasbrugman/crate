@@ -39,6 +39,31 @@ export const CloudSessionStartResult = Schema.Union([
     kind: Schema.Literal("notConfigured"),
     reason: Schema.Literals(["box-key", "server-command"]),
   }),
+  /**
+   * T29 (design/T29-subscription-login.md): the Box is up and the official Codex CLI is waiting
+   * for the owner to approve the device login in his own browser. `cloudSessions.completeLogin`
+   * with the loginId finishes the start. The URL and code are one-time and expire in minutes;
+   * they are not secrets once used. `sessionId` is the Box's record, so the owner can cancel
+   * (cloudSessions.stop) while the login waits.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("loginRequired"),
+    loginId: Schema.String,
+    sessionId: Schema.String,
+    verificationUrl: Schema.String,
+    userCode: Schema.String,
+    /** Unix ms when the code stops working (the CLI's own expiry, or 15 minutes when it says none). */
+    expiresAt: Schema.Number,
+  }),
+  /**
+   * T29: the device login could not even begin. `device-code-disabled`: the owner must enable
+   * device-code sign-in in his ChatGPT security settings first. `failed`: anything else; the
+   * detail stays in the host log. The Box was destroyed either way.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("loginUnavailable"),
+    reason: Schema.Literals(["device-code-disabled", "failed"]),
+  }),
 ]);
 export type CloudSessionStartResult = typeof CloudSessionStartResult.Type;
 
@@ -159,6 +184,40 @@ export const CloudSessionReopenResult = Schema.Union([
 ]);
 export type CloudSessionReopenResult = typeof CloudSessionReopenResult.Type;
 
+/**
+ * T29: finish a start that answered `loginRequired`. The server checks the login with
+ * `codex login status` in the Box (exit code only; crate never reads the auth file), starts
+ * the crate server, and only then puts the Box on the gateway.
+ */
+export const CloudSessionCompleteLoginInput = Schema.Struct({ loginId: Schema.String });
+export type CloudSessionCompleteLoginInput = typeof CloudSessionCompleteLoginInput.Type;
+
+export const CloudSessionCompleteLoginResult = Schema.Union([
+  /** The login is done and the session is up; same shape as a plain started start. */
+  Schema.Struct({
+    kind: Schema.Literal("started"),
+    sessionId: Schema.String,
+    boxId: Schema.String,
+    startedAt: Schema.Number,
+    workdir: Schema.String,
+    costWarning: Schema.optional(Schema.Struct({ running: Schema.Number })),
+  }),
+  /** The owner has not approved in his browser yet. Nothing failed; ask again. */
+  Schema.Struct({ kind: Schema.Literal("loginPending") }),
+  /**
+   * The login cannot complete. `expired`: the code's time limit passed. `denied`: the owner or
+   * OpenAI refused it. `stopped`: the owner stopped the Box while the login waited. `failed`:
+   * anything else; the detail stays in the host log. The Box was destroyed in every case.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("loginFailed"),
+    reason: Schema.Literals(["expired", "denied", "stopped", "failed"]),
+  }),
+  /** No pending login has this id (already finished, or the host restarted). */
+  Schema.Struct({ kind: Schema.Literal("notFound") }),
+]);
+export type CloudSessionCompleteLoginResult = typeof CloudSessionCompleteLoginResult.Type;
+
 /** A real failure (provider down, git fetch failed). The detail stays in the host log; it can carry a repo name, never a secret. */
 export class CloudSessionError extends Schema.TaggedError<CloudSessionError>()(
   "CloudSessionError",
@@ -170,6 +229,7 @@ export class CloudSessionError extends Schema.TaggedError<CloudSessionError>()(
       "list-failed",
       "reopen-failed",
       "setup-failed",
+      "login-failed",
     ]),
   },
 ) {
@@ -184,6 +244,8 @@ export class CloudSessionError extends Schema.TaggedError<CloudSessionError>()(
             ? "The cloud box could not be reopened. It is still listed, so you can try again."
             : this.reason === "setup-failed"
               ? "The project setup could not be completed. Nothing was left running."
-              : "The list of cloud boxes could not be read.";
+              : this.reason === "login-failed"
+                ? "The ChatGPT login could not be completed. Nothing was left running."
+                : "The list of cloud boxes could not be read.";
   }
 }

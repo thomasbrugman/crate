@@ -95,6 +95,12 @@ export interface SessionStartInput {
   readonly setupScript?: string;
   readonly readyTimeoutMs?: number;
   /**
+   * T29: stop after the checkout and the harness key logins, before the crate server starts.
+   * The device-login flow starts the server only after the owner approves the login. The
+   * result's `environment` is absent then; `server` still says how to start it later.
+   */
+  readonly deferServerStart?: boolean;
+  /**
    * T6: called (fire-and-forget) when the checkout no longer matches the snapshot key.
    * The consumer recomputes the key parts for the branch's CURRENT head and starts a
    * background rebuild (setupEnvironment); the session itself is already running.
@@ -121,7 +127,8 @@ export interface SessionStartTimings {
 export interface SessionStartResult {
   /** The session Box, so the caller can record its id (BoxLifecycle.register). */
   readonly box: CrateBox;
-  readonly environment: BoxEnvironment;
+  /** Absent when `deferServerStart` skipped the server start (T29 device login). */
+  readonly environment?: BoxEnvironment;
   readonly snapshotId: string;
   /** True when buildSnapshot ran (no entry, dead snapshot, or failed restore). */
   readonly builtSnapshot: boolean;
@@ -398,6 +405,28 @@ export async function startSession(input: SessionStartInput): Promise<SessionSta
 
     // T7: Codex needs an explicit API-key login (HarnessLogin.ts); the key stays off argv.
     await loginHarnesses(box, input.secrets);
+
+    // T29: the device-login path starts the server only after the owner approves the login.
+    if (input.deferServerStart) {
+      return {
+        box,
+        snapshotId,
+        builtSnapshot,
+        stale,
+        server: {
+          command: input.serverCommand,
+          cwd: workdir,
+          ...(hasToken ? { env: { ...SERVER_GIT_ENV } } : {}),
+        },
+        timings: {
+          boxCreateMs,
+          fetchCheckoutMs,
+          ...(slowPathMs !== undefined ? { slowPathMs } : {}),
+          serverStartMs: 0,
+          totalMs: Date.now() - startedAt,
+        },
+      };
+    }
 
     const serverAt = Date.now();
     const serverEnv = hasToken ? { ...SERVER_GIT_ENV } : undefined;

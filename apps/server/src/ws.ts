@@ -2930,6 +2930,7 @@ export const layerWsRpc = (
         [WS_METHODS.cloudSessionsList]: (_input) => cloudSessions.list,
         [WS_METHODS.cloudSessionsStop]: (input) => cloudSessions.stop(input),
         [WS_METHODS.cloudSessionsReopen]: (input) => cloudSessions.reopen(input),
+        [WS_METHODS.cloudSessionsCompleteLogin]: (input) => cloudSessions.completeLogin(input),
         [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
           TraceDiagnostics.readTraceDiagnostics({
             traceFilePath: config.serverTracePath,

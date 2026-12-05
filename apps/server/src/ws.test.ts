@@ -3215,6 +3215,7 @@ const cloudCredentialTags = [
   WS_METHODS.cloudSessionsReopen,
   WS_METHODS.cloudSessionsSetup,
   WS_METHODS.cloudSessionsBuildSnapshot,
+  WS_METHODS.cloudSessionsCompleteLogin,
 ] as const;
 const cloudCredentialRpcs = WsRpcGroup.omit(
   ...[...WsRpcGroup.requests.keys()].filter(
@@ -3318,10 +3319,11 @@ it.effect(
           branch: "main",
           t3Json: "{}",
         }).pipe(Effect.flip),
+        client[WS_METHODS.cloudSessionsCompleteLogin]({ loginId: "cl_x" }).pipe(Effect.flip),
       ]);
       assert.deepEqual(
         refused.map((error) => error._tag),
-        Array.from({ length: 12 }, () => "EnvironmentAuthorizationError"),
+        Array.from({ length: 13 }, () => "EnvironmentAuthorizationError"),
       );
       assert.isFalse(JSON.stringify(refused).includes(DUMMY_KEY));
     }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),

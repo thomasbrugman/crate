@@ -13,6 +13,7 @@ import {
   startCloudSession,
   type CloudSessionStartDeps,
 } from "./CloudSessionStart.ts";
+import { DeviceLoginError } from "./BoxDeviceLogin.ts";
 import { CredentialError } from "./CredentialStore.ts";
 import { computeSetupKey } from "./EnvironmentSetup.ts";
 import type { CrateBox, CrateSandboxProvider } from "./SandboxProvider.ts";
@@ -52,7 +53,12 @@ const keyParts: SnapshotKeyParts = {
 };
 
 function fakeProvider(
-  opts: { hasSnapshot?: boolean; boxId?: string | undefined; failRestore?: boolean } = {},
+  opts: {
+    hasSnapshot?: boolean;
+    boxId?: string | undefined;
+    failRestore?: boolean;
+    startLogs?: string;
+  } = {},
 ) {
   const state = { created: [] as Array<Record<string, string> | undefined>, destroyed: 0 };
   const makeBox = (): CrateBox => ({
@@ -60,7 +66,7 @@ function fakeProvider(
     start: async () => ({
       name: "crate-server",
       stop: async () => undefined,
-      logs: async () => "",
+      logs: async () => opts.startLogs ?? "",
     }),
     preview: async () => ({
       url: "https://preview.example",
@@ -104,6 +110,7 @@ async function setup(
     hasSnapshot?: boolean;
     boxId?: string | undefined;
     failRestore?: boolean;
+    startLogs?: string;
     overrides?: Partial<CloudSessionStartDeps>;
   } = {},
 ) {
@@ -120,6 +127,7 @@ async function setup(
     ...(opts.hasSnapshot !== undefined ? { hasSnapshot: opts.hasSnapshot } : {}),
     ...(opts.failRestore ? { failRestore: true } : {}),
     ...("boxId" in opts ? { boxId: opts.boxId } : {}),
+    ...(opts.startLogs !== undefined ? { startLogs: opts.startLogs } : {}),
   });
   const lifecycle = new BoxLifecycle({ provider, path: join(dir, "boxes.json") });
   const gateway = new Map<string, GatewayBox>();
@@ -198,6 +206,96 @@ describe("startCloudSession", () => {
     const { deps, asked } = await setup();
     await startCloudSession(deps, { ...REQUEST, harness: "codex" });
     expect(asked[0]?.provider).toBe("openai");
+  });
+
+  it("T29: the chatgpt choice with no key starts the device login in a pending Box", async () => {
+    const { deps, state, lifecycle, gateway, asked } = await setup({
+      startLogs: "open https://auth.openai.com/codex/device and enter code ABCD-1234",
+      overrides: {
+        loginMethod: async () => "chatgpt",
+        sessionSecrets: async (input) => {
+          asked.push({ provider: input.provider, repo: input.repo });
+          expect(input.providerOptional).toBe(true);
+          return { GITHUB_TOKEN: "ghp_token_value_0123456789" };
+        },
+      },
+    });
+    const result = await startCloudSession(deps, { ...REQUEST, harness: "codex" });
+    expect(result.kind).toBe("deviceLogin");
+    if (result.kind !== "deviceLogin") throw new Error("unreachable");
+    expect(result.sessionId).toBe("cs_abc123");
+    expect(result.login.verificationUrl).toBe("https://auth.openai.com/codex/device");
+    expect(result.login.userCode).toBe("ABCD-1234");
+    // The Box is recorded with the login flags; the server and the gateway wait.
+    const [record] = await lifecycle.list();
+    expect(record?.holdsLogin).toBe(true);
+    expect(record?.loginPending).toBe(true);
+    expect(record?.server).toBeUndefined();
+    expect(gateway.size).toBe(0);
+    expect(state.destroyed).toBe(0);
+    // No API key reached the Box: the repo token and the Box credential only.
+    const secrets = state.created[0] ?? {};
+    expect(Object.keys(secrets).sort()).toEqual([BOX_CREDENTIAL_ENV, "GITHUB_TOKEN"].sort());
+    expect(result.server.command).toBe("crate serve");
+  });
+
+  it("T29: a saved API key wins over the chatgpt choice", async () => {
+    const { deps, lifecycle } = await setup({
+      overrides: {
+        loginMethod: async () => "chatgpt",
+        sessionSecrets: async () => ({
+          OPENAI_API_KEY: "sk-openai-test-value-0123456789",
+          GITHUB_TOKEN: "ghp_token_value_0123456789",
+        }),
+      },
+    });
+    const result = await startCloudSession(deps, { ...REQUEST, harness: "codex" });
+    expect(result.kind).toBe("started");
+    const [record] = await lifecycle.list();
+    expect(record?.holdsLogin).toBeUndefined();
+    expect(record?.loginPending).toBeUndefined();
+  });
+
+  it("T29: the chatgpt choice changes nothing for Claude", async () => {
+    const { deps, asked, lifecycle } = await setup({
+      overrides: { loginMethod: async () => "chatgpt" },
+    });
+    const result = await startCloudSession(deps, REQUEST);
+    expect(result.kind).toBe("started");
+    expect(asked[0]?.provider).toBe("anthropic");
+    const [record] = await lifecycle.list();
+    expect(record?.holdsLogin).toBeUndefined();
+  });
+
+  it("T29: a disabled device code destroys the Box and answers loginUnavailable", async () => {
+    const { deps, state, lifecycle } = await setup({
+      startLogs: "Error: device code sign-in is disabled for this account",
+      overrides: {
+        loginMethod: async () => "chatgpt",
+        sessionSecrets: async () => ({ GITHUB_TOKEN: "ghp_token_value_0123456789" }),
+      },
+    });
+    const result = await startCloudSession(deps, { ...REQUEST, harness: "codex" });
+    expect(result).toEqual({ kind: "loginUnavailable", reason: "device-code-disabled" });
+    expect(state.destroyed).toBe(1);
+    expect(await lifecycle.list()).toEqual([]);
+  });
+
+  it("T29: a begin failure destroys the Box and answers loginUnavailable failed", async () => {
+    const { deps, state, lifecycle } = await setup({
+      startLogs: "not a login prompt at all",
+      overrides: {
+        loginMethod: async () => "chatgpt",
+        sessionSecrets: async () => ({ GITHUB_TOKEN: "ghp_token_value_0123456789" }),
+        beginLogin: async () => {
+          throw new DeviceLoginError("failed");
+        },
+      },
+    });
+    const result = await startCloudSession(deps, { ...REQUEST, harness: "codex" });
+    expect(result).toEqual({ kind: "loginUnavailable", reason: "failed" });
+    expect(state.destroyed).toBe(1);
+    expect(await lifecycle.list()).toEqual([]);
   });
 
   it("refuses a harness that cannot run in a Box before touching anything", async () => {
