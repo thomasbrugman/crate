@@ -35,6 +35,7 @@ jobs:
         run: vp run typecheck --concurrency-limit 2
 
       - name: Typecheck apps/server with visible errors
+        if: always()
         working-directory: apps/server
         run: |
           ../../node_modules/.bin/effect-tsgo tsrs --noEmit --singleThreaded > server-tc.log 2>&1; code=$?
