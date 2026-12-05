@@ -32,7 +32,7 @@ jobs:
         uses: ./.github/actions/setup-ci-deps
 
       - name: Typecheck
-        run: vp run typecheck --concurrency-limit 2
+        run: vp run --concurrency-limit 2 typecheck
 
       - name: Typecheck apps/server with visible errors
         if: always()
