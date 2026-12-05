@@ -21,7 +21,7 @@ Blocked by: T2. Done when: a thread in the UI runs a prompt in a Box and shows t
 
 Host-side API key and per-repo GitHub token storage and per-session injection. No cloud storage. Keys never written to snapshots or logs.
 Blocked by: T3. Done when: a session uses an injected key and a snapshot scan finds no key.
-Status: storage and session injection module done (design/T4-credentials.md). Open: settings UI/RPC to add and remove keys, and the snapshot-scan half (T5).
+Status: done. Storage, session injection, the settings screen (Settings, Cloud box, T24) and the snapshot scan (T5) all merged (design/T4-credentials.md).
 
 ## T5. Environment snapshot
 
@@ -32,6 +32,7 @@ Status: PRs 1-2 merged (seam, EnvironmentSetup); PR 3 (SessionStart) in review (
 ## T6. Snapshot refresh and Box lifetime
 
 Snapshot key (repo, branch, lockfile hash). Rebuild on key change or manual refresh. Delete stale snapshots per provider expiry. Idle auto-stop (30 min default, configurable), running-Box list with stop button.
+Status: done. Refresh on key change and the running-Box list with the stop button are merged (T5, T26). The idle auto-stop option is documented as inert until a busy probe exists (T26f, SPEC addendum 9); the hard age cap runs (T26d) and checkpoints first (T26g).
 Blocked by: T5.
 
 ## T7. Codex harness in Box
@@ -81,7 +82,7 @@ Added: stop() rejecting, preview() failing after the server started, destroy() r
 ## T16. Host gateway for Box environments (T3 step 3)
 
 See docs/crate/design/T3-gateway.md. Blocked by: T3 step 1 (merged).
-Status: gateway module and tests done (apps/server/src/sandbox/BoxGateway.ts). Still open: mount it in the host server's HTTP and upgrade handlers with the real session check, and a registry of started boxes (comes with T4 and the environment registration).
+Status: done. The gateway module is mounted in the host server's HTTP and upgrade handlers with the real session check, CSRF and origin checks (T25a PR 3), and started Boxes register with it (T25a); sweep-destroyed Boxes drop their entry (T26e).
 
 ## T17. Guard against secrets in start({ env })
 
@@ -135,7 +136,7 @@ Blocked by: T4 (module done). Done when: keys can be added and removed in the UI
 ## T25. Start a thread in a cloud box
 
 "Cloud box" choice on the new-thread screen (SPEC addendum 5 to 7). Claude Code and Codex only. Missing key blocks the start with a link to Settings. No Environment snapshot: show the setup-prompt button. Server creates the session Box with injected secrets, registers it with the gateway (mount with the real session check, CSRF and origin checks from T20), records the Box id, and the UI connects as a remote environment.
-Status: split into T25a (server, 2 PRs), T25b (web) and T25c (setup button), see design/T25-cloud-thread.md. T25a PR 1 (start module, tests) merged; PR 2 (RPC and service) merged; PR 3 (gateway mount) merged. PR 4 (Box-server credential header) merged. T25b design note (design/T25b-web-cloud-box.md) merged; T25b code in review. T25c design note (design/T25c-setup-button.md) merged; T25c server merged; T25c web in review.
+Status: split into T25a (server, 2 PRs), T25b (web) and T25c (setup button), see design/T25-cloud-thread.md. T25a PR 1 (start module, tests) merged; PR 2 (RPC and service) merged; PR 3 (gateway mount) merged. PR 4 (Box-server credential header) merged. T25b design note (design/T25b-web-cloud-box.md) and code merged. T25c design note (design/T25c-setup-button.md), server and web all merged. What remains in T25: the real-Box smoke test (SPEC addendum 13).
 Blocked by: T24, T16, T5. Done when: with the in-memory provider, a thread starts in a Box, runs a prompt and shows the result, and a missing key or missing snapshot shows the right message. The setup-prompt button runs the agent in a large Box and returns the t3.json Setup script change uncommitted (SPEC addendum 7); if the copy-back step grows, split it into its own ticket. The real-Box smoke test (SPEC addendum 13, Codex via the owner's ChatGPT device login, throwaway Box) runs once after T25 is merged, under the retro rules.
 
 ## T26. Running Boxes list, stop button and cap
@@ -153,24 +154,25 @@ Blocked by: T26a. Done when: a recorded Box older than the cap is destroyed and 
 ## T26e. Drop the gateway entry when the sweep destroys a Box
 
 The T26d sweep destroys an aged Box by recorded id, but the Box's gateway entry (`/box/<sessionId>/`) stays registered until the Host restarts. Remove the gateway entry in the same destroy path so a swept Box stops answering. Small; must land before T25c makes starts live.
-Status: in review (sweep loop takes an onDestroyed callback; serverRuntimeStartup wires it to CloudSessions.dropGatewayEntry).
+Status: merged (sweep loop takes an onDestroyed callback; serverRuntimeStartup wires it to CloudSessions.dropGatewayEntry).
 Blocked by: T26d. Done when: a sweep destroy also drops the gateway entry in a test, and a refused destroy leaves the entry in place.
 
 ## T26f. Wire isBusy for the idle destroy, or document it as inert
 
 `BoxLifecycle.idleSweep` takes an opt-in idle destroy (`CRATE_IDLE_STOP_MINUTES`), but nothing reports whether a Box is busy, so the option cannot work as named. Either wire a busy probe (a turn running in the Box) or document the option as inert until one exists. Small; decide before T25c makes starts live.
-Status: in review (decision: documented inert per SPEC addendum 9 - SELF-HOSTING and design/T6-refresh-lifetime say so, and the server logs once at start when the option is set without a probe; the sweep's onDestroyed callback can no longer kill the loop).
+Status: merged (decision: documented inert per SPEC addendum 9 - SELF-HOSTING and design/T6-refresh-lifetime say so, and the server logs once at start when the option is set without a probe; the sweep's onDestroyed callback can no longer kill the loop).
 Blocked by: T26d. Done when: the idle destroy skips a busy Box in a test, or the option is documented as inert wherever it is named.
 
 ## T26g. Checkpoint a busy Box before the hard cap destroys it
 
 The hard age cap (T26d, `CRATE_IDLE_STOP_MAX_HOURS`, default 6 h) destroys a Box at the cap even while a turn is running, losing uncommitted work in it. Add a beforeDestroy checkpoint (commit or snapshot the working state, per design/T26-running-boxes.md's checkpoint hooks) or make the cap skip a Box with a running turn. Small; track before T25c makes starts live.
-Status: in review (decision: beforeDestroy checkpoint - commit+push the working tree through the session credential helper to a crate-checkpoint/<box id> side branch, never a provider snapshot; secret paths excluded; the stop button skips it; the skip-a-busy-Box alternative needs the busy probe T26f deferred).
+Status: merged (decision: beforeDestroy checkpoint - commit+push the working tree through the session credential helper to a crate-checkpoint/<box id> side branch, never a provider snapshot; secret paths excluded; the stop button skips it; the skip-a-busy-Box alternative needs the busy probe T26f deferred). Checkpoint branches are never deleted automatically; SELF-HOSTING says how to delete them by hand.
 Blocked by: T26d. Done when: a Box destroyed at the cap has its working state checkpointed first, or a Box with a running turn is not destroyed.
 
 ## T27. Docs refresh for UI wiring
 
 Update SELF-HOSTING.md (status, provider keys screen, Box list, cap, cost note) and mark T4, T6 and T16 open items done in this file. Add the per-Box subdomain isolation launch blocker to the known gaps. Add one line to the provider keys section: until T29, Claude Code and Codex in a Box both need an API key, and subscription logins are not used.
+Status: in review (SELF-HOSTING matches the wired UI; T4, T6, T16 marked done; the subdomain launch blocker and the T29 API-key line added).
 Blocked by: T26. Done when: the docs match what works.
 
 ## T29. Subscription (OAuth) login for harnesses in Boxes
