@@ -169,11 +169,15 @@ export class BoxLifecycle {
     this.pendingTouch.clear();
   }
 
-  /** Destroy the session's Box (the UI stop button, and session delete). */
+  /**
+   * Destroy the session's Box (the UI stop button, and session delete). No checkpoint: the stop
+   * text already says a running turn is lost, and a failed checkpoint must not keep a Box the
+   * owner explicitly stopped. The sweep's destroys checkpoint (T26g).
+   */
   async stop(sessionId: string): Promise<boolean> {
     const record = (await this.list()).find((r) => r.sessionId === sessionId);
     if (!record) return false;
-    await this.destroyRecorded(record, false);
+    await this.destroyRecorded(record, false, { skipCheckpoint: true });
     return true;
   }
 
@@ -303,12 +307,16 @@ export class BoxLifecycle {
     });
   }
 
-  private async destroyRecorded(record: BoxRecord, force: boolean): Promise<void> {
+  private async destroyRecorded(
+    record: BoxRecord,
+    force: boolean,
+    options?: { readonly skipCheckpoint?: boolean },
+  ): Promise<void> {
     const connect = this.o.provider.connect;
     if (connect) {
       try {
         const box = await connect.call(this.o.provider, record.boxId);
-        if (this.o.beforeDestroy) {
+        if (this.o.beforeDestroy && !options?.skipCheckpoint) {
           try {
             await this.o.beforeDestroy(record, box);
           } catch (cause) {

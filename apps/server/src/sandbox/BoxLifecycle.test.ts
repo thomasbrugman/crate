@@ -138,7 +138,13 @@ describe("BoxLifecycle", () => {
     const { lifecycle, provider } = await setup();
     const box = await provider.create(undefined);
     let destroyed = 0;
-    const bad = { ...box, id: "bad id!", destroy: async () => { destroyed++; } } as CrateBox;
+    const bad = {
+      ...box,
+      id: "bad id!",
+      destroy: async () => {
+        destroyed++;
+      },
+    } as CrateBox;
     await expect(lifecycle.register("s1", bad, meta)).rejects.toThrow(/destroyed/);
     expect(destroyed).toBe(1);
     expect(await lifecycle.list()).toEqual([]);
@@ -177,6 +183,19 @@ describe("BoxLifecycle", () => {
     expect(calls).toEqual(["s1"]);
   });
 
+  it("T26g: the stop button destroys without checkpointing", async () => {
+    let checkpointed = 0;
+    const { provider, lifecycle } = await setup({
+      beforeDestroy: async () => {
+        checkpointed += 1;
+      },
+    });
+    await lifecycle.register("s1", await provider.create(undefined), meta);
+    expect(await lifecycle.stop("s1")).toBe(true);
+    expect(checkpointed).toBe(0);
+    expect(await lifecycle.list()).toEqual([]);
+  });
+
   it("reports unhealthy when the server is down and there is no restart hook", async () => {
     const { provider, lifecycle } = await setup({ isHealthy: async () => false });
     await lifecycle.register("s1", await provider.create(undefined), meta);
@@ -186,7 +205,12 @@ describe("BoxLifecycle", () => {
   it("requires an isBusy probe when idle stop is on", async () => {
     const dir = await tmp();
     expect(
-      () => new BoxLifecycle({ provider: makeMemoryProvider(), path: join(dir, "b.json"), idleStopMs: 5_000 }),
+      () =>
+        new BoxLifecycle({
+          provider: makeMemoryProvider(),
+          path: join(dir, "b.json"),
+          idleStopMs: 5_000,
+        }),
     ).toThrow(/isBusy/);
   });
 
@@ -199,7 +223,9 @@ describe("BoxLifecycle", () => {
     expect(await readFile(join(dir, "boxes.json"), "utf8")).toBe(before);
     expect((await lifecycle.list())[0]?.lastActivity).toBe(clock.t);
     await lifecycle.markState("s1", "running"); // any write flushes it
-    expect(JSON.parse(await readFile(join(dir, "boxes.json"), "utf8")).boxes.s1.lastActivity).toBe(clock.t);
+    expect(JSON.parse(await readFile(join(dir, "boxes.json"), "utf8")).boxes.s1.lastActivity).toBe(
+      clock.t,
+    );
   });
 
   it("a corrupt registry moves aside and continues empty", async () => {
