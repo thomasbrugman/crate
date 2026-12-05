@@ -153,7 +153,8 @@ export class BoxLifecycle {
    */
   async completeLogin(sessionId: string, server: BoxServerSpec): Promise<boolean> {
     const record = (await this.list()).find((r) => r.sessionId === sessionId);
-    if (!record) return false;
+    // Pending only: a Box whose login already completed (or never had one) is not re-marked.
+    if (!record || record.loginPending !== true) return false;
     await this.mutate((data) => {
       const current = data.boxes[sessionId];
       if (!current) return;
@@ -317,7 +318,12 @@ export class BoxLifecycle {
         hardCap = true; // Hard cap: even a Box with a stuck turn must not live forever.
       } else if (record.loginPending && now - record.createdAt >= loginPendingTtl) {
         // T29: an unfinished device login outlived its code. Nothing ran in the Box yet.
-        reason = true;
+        // Re-read under the write lock: a completeLogin that landed after this sweep's list
+        // already cleared the flag, and its just-completed Box must not be destroyed.
+        reason = await this.withLock(async () => {
+          const data = await this.load();
+          return data.boxes[record.sessionId]?.loginPending === true;
+        });
       } else if (
         idleMs > 0 &&
         (this.tabs.get(record.sessionId) ?? 0) === 0 &&

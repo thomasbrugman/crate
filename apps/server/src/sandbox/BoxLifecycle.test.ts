@@ -281,4 +281,27 @@ describe("BoxLifecycle", () => {
     expect((await lifecycle.list()).map((r) => r.sessionId)).toEqual(["s2"]);
     await expect(provider.connect!(pending.id!)).rejects.toThrow();
   });
+
+  it("T29: a login completed between the sweep's list and the destroy survives", async () => {
+    const { provider, lifecycle, clock } = await setup({ loginPendingTtlMs: 5_000 });
+    const box = await provider.create(undefined);
+    await lifecycle.register("s1", box, { ...meta, holdsLogin: true, loginPending: true });
+    clock.t += 10_000;
+    // The sweep's snapshot still shows the login pending ...
+    const stale = (await lifecycle.list())[0];
+    expect(stale?.loginPending).toBe(true);
+    // ... but the owner approved before the destroy: completeLogin clears the flag.
+    await lifecycle.completeLogin("s1", { command: "crate serve", cwd: "/work" });
+    const originalList = lifecycle.list.bind(lifecycle);
+    lifecycle.list = async () => [stale!];
+    try {
+      expect(await lifecycle.idleSweep()).toEqual([]);
+    } finally {
+      lifecycle.list = originalList;
+    }
+    expect((await lifecycle.list()).map((r) => r.sessionId)).toEqual(["s1"]);
+    await expect(provider.connect!(box.id!)).resolves.toBeDefined();
+    // And a second completeLogin on the completed Box is refused.
+    expect(await lifecycle.completeLogin("s1", { command: "x", cwd: "/y" })).toBe(false);
+  });
 });
