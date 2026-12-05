@@ -1,6 +1,7 @@
 import type {
   CloudBoxList,
   CloudCredentialSummary,
+  CloudOpenaiLoginMethod,
   CloudProviderKeyName,
   CloudTokenScope,
   EnvironmentId,
@@ -19,6 +20,8 @@ import { Textarea } from "../ui/textarea";
 import {
   boxAgeText,
   boxCapText,
+  cloudBoxRowStatus,
+  cloudBoxStopMentionsLogin,
   endingText,
   TOKEN_SCOPE_KINDS,
   tokenFormProblem,
@@ -119,6 +122,12 @@ function CloudBoxKeys({ environmentId }: { readonly environmentId: EnvironmentId
             onChanged={refresh}
           />
         ))}
+        <OpenaiLoginRow
+          environmentId={environmentId}
+          method={summary.openaiLogin}
+          canWrite={canWrite}
+          onChanged={refresh}
+        />
         <p className="px-4 py-3 text-xs text-muted-foreground">
           {gt("A saved key is never shown again. You can replace or remove it.")}
         </p>
@@ -136,6 +145,72 @@ function CloudBoxKeys({ environmentId }: { readonly environmentId: EnvironmentId
 
 function providerLabel(provider: CloudProviderKeyName, gt: ReturnType<typeof useGT>): string {
   return provider === "anthropic" ? gt("Anthropic API key") : gt("OpenAI API key");
+}
+
+function loginMethodLabel(method: CloudOpenaiLoginMethod, gt: ReturnType<typeof useGT>): string {
+  return method === "chatgpt" ? gt("ChatGPT account") : gt("API key");
+}
+
+/**
+ * T29 (docs/crate/design/T29-subscription-login.md): how Codex gets its credentials. ChatGPT
+ * asks for a device sign-in when a box starts; a saved OpenAI API key still wins while one is
+ * saved (the server decides that).
+ */
+function OpenaiLoginRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly method: CloudOpenaiLoginMethod;
+  readonly canWrite: boolean;
+  readonly onChanged: () => Promise<void>;
+}) {
+  const gt = useGT();
+  const setOpenaiLogin = useAtomCommand(serverEnvironment.cloudCredentialsSetOpenaiLogin, QUIET);
+  const [failed, setFailed] = useState(false);
+  return (
+    <SettingsRow
+      title={gt("Codex sign-in")}
+      description={
+        props.method === "chatgpt"
+          ? gt(
+              "Sign in with your ChatGPT account when a box starts. A saved OpenAI API key is used first while one is saved.",
+            )
+          : gt("Use a saved OpenAI API key.")
+      }
+      control={
+        props.canWrite ? (
+          <Select
+            value={props.method}
+            onValueChange={(next) => {
+              void setOpenaiLogin({
+                environmentId: props.environmentId,
+                input: { method: next as CloudOpenaiLoginMethod },
+              }).then(async (response) => {
+                if (response._tag === "Success") {
+                  setFailed(false);
+                  await props.onChanged();
+                } else {
+                  setFailed(true);
+                }
+              });
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt("Codex sign-in")}>
+              <SelectValue>{loginMethodLabel(props.method, gt)}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="start" alignItemWithTrigger={false}>
+              <SelectItem value="apiKey">{gt("API key")}</SelectItem>
+              <SelectItem value="chatgpt">{gt("ChatGPT account")}</SelectItem>
+            </SelectPopup>
+          </Select>
+        ) : null
+      }
+    >
+      {failed ? (
+        <p className="pt-2 text-xs text-destructive" role="alert">
+          <T>Could not change the sign-in method. Nothing was saved.</T>
+        </p>
+      ) : null}
+    </SettingsRow>
+  );
 }
 
 function ProviderKeyRow(props: {
@@ -516,12 +591,20 @@ function RunningBoxesSection(props: {
     await refresh();
   };
 
-  const statusLabel = (status: CloudBoxList["boxes"][number]["status"]) =>
-    status === "running"
-      ? gt("Running")
-      : status === "paused"
-        ? gt("Paused")
-        : gt("Status unknown");
+  const statusLabel = (box: CloudBoxList["boxes"][number]) => {
+    switch (cloudBoxRowStatus(box)) {
+      case "running":
+        return gt("Running");
+      case "running-signed-in":
+        return gt("Running, signed in with ChatGPT");
+      case "paused":
+        return gt("Paused");
+      case "waiting-for-login":
+        return gt("Waiting for sign-in");
+      case "unknown":
+        return gt("Status unknown");
+    }
+  };
 
   const cap = list === null ? null : boxCapText(list);
   return (
@@ -544,7 +627,7 @@ function RunningBoxesSection(props: {
             key={box.sessionId}
             title={`${box.repo} (${box.branch})`}
             description={gt("{status}, up {age}", {
-              status: statusLabel(box.status),
+              status: statusLabel(box),
               age: boxAgeText(box.startedAt, Date.now()),
             })}
             control={
@@ -552,7 +635,14 @@ function RunningBoxesSection(props: {
                 confirming === box.sessionId ? (
                   <div className="flex items-center gap-2">
                     <span className="text-xs text-muted-foreground">
-                      <T>Delete this box? Anything running in it is lost.</T>
+                      {cloudBoxStopMentionsLogin(box) ? (
+                        <T>
+                          Delete this box? Anything running in it is lost. Its ChatGPT sign-in goes
+                          with it.
+                        </T>
+                      ) : (
+                        <T>Delete this box? Anything running in it is lost.</T>
+                      )}
                     </span>
                     <Button
                       size="xs"

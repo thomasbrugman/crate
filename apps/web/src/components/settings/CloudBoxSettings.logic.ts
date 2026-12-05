@@ -78,3 +78,29 @@ export function boxCapText(input: {
   const running = input.boxes.filter((box) => box.status === "running").length;
   return { running, cap: input.cap, atCap: running >= input.cap };
 }
+
+/** A running-Boxes row's status: a pending sign-in or a held ChatGPT session changes the label. */
+export type CloudBoxRowStatus =
+  | "running"
+  | "running-signed-in"
+  | "paused"
+  | "waiting-for-login"
+  | "unknown";
+
+export function cloudBoxRowStatus(box: {
+  readonly status: "running" | "paused" | "unknown";
+  readonly holdsLogin?: boolean | undefined;
+  readonly loginPending?: boolean | undefined;
+}): CloudBoxRowStatus {
+  if (box.loginPending === true) return "waiting-for-login";
+  if (box.status === "running") return box.holdsLogin === true ? "running-signed-in" : "running";
+  if (box.status === "paused") return "paused";
+  return "unknown";
+}
+
+/** The stop confirm gets the sign-in note only when the box holds a ChatGPT session. */
+export function cloudBoxStopMentionsLogin(box: {
+  readonly holdsLogin?: boolean | undefined;
+}): boolean {
+  return box.holdsLogin === true;
+}
