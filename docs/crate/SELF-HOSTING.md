@@ -46,7 +46,7 @@ Claude Code in a Box needs an Anthropic API key. Codex in a Box uses an OpenAI A
 - Add and remove keys in Settings, Cloud box. Keys stay on the host, in the server's secrets directory under the data directory (directory mode 0700, files mode 0600). They are never stored in the cloud, and a saved key is never shown again.
 - A key is handed to a session Box when the session starts, as a Box secret. It is not written into the Box's files, and Boxes that hold secrets are never snapshotted.
 - With the ChatGPT method, starting a Box shows a sign-in link and a one-time code in the app; approving them in the browser signs the Box's Codex in. This needs device-code sign-in turned on in the owner's ChatGPT security settings. A Box whose sign-in is not approved is destroyed when the code expires.
-- A Box that holds a ChatGPT sign-in is never snapshotted or paused, and stopping it disconnects the session. The sign-in file stays inside the Box; the server never reads it.
+- A Box that holds a ChatGPT sign-in is never snapshotted or paused. The sign-in file stays inside the Box; the server never reads it, and destroying the Box deletes it. Destroying does not revoke the session at OpenAI: after stopping such a Box, disconnect the session in ChatGPT settings, Security.
 - For private repos, save a fine-grained GitHub token for that repo only, also in Settings, Cloud box (read access to contents is enough for cloning; add write if the agent should push). The token goes to the session the same way.
 - OS keychain support is not built; the file store has the same trust level as the rest of the host's secrets (see [credential design](design/T4-credentials.md)).
 
