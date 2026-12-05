@@ -434,3 +434,50 @@ it.effect(
       assert.match(input.keyParts.setupScriptHash ?? "", /^[0-9a-f]{64}$/);
     }).pipe(Effect.scoped),
 );
+
+it.effect("T29: the box list carries the holdsLogin and loginPending flags of each record", () =>
+  Effect.gen(function* () {
+    const dir = yield* Effect.promise(() => mkdtemp(join(tmpdir(), "crate-cloudsessions-")));
+    yield* Effect.addFinalizer(() =>
+      Effect.promise(() => rm(dir, { recursive: true, force: true })),
+    );
+    const runtime = createSandboxRuntime({
+      stateDir: dir,
+      env: {},
+      provider: makeMemoryProvider(),
+    });
+    if (!runtime) throw new Error("createSandboxRuntime returned no runtime");
+    yield* Effect.promise(async () => {
+      await runtime.lifecycle.register("cs_plain", await runtime.provider.create(undefined), {
+        repo: "acme/app",
+        branch: "main",
+      });
+      await runtime.lifecycle.register("cs_login", await runtime.provider.create(undefined), {
+        repo: "acme/app",
+        branch: "main",
+        holdsLogin: true,
+        loginPending: true,
+      });
+    });
+    const layer = Layer.effect(
+      CloudSessions.CloudSessions,
+      CloudSessions.make({ runtime, serverCommand: "crate serve" }),
+    ).pipe(
+      Layer.provideMerge(CredentialStore.layer),
+      Layer.provideMerge(ServerSecretStore.layer),
+      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "crate-cloudsessions-" })),
+      Layer.provideMerge(platform()),
+    );
+    const context = yield* Layer.build(layer);
+    const service = yield* CloudSessions.CloudSessions.pipe(Effect.provideContext(context));
+    const list = yield* service.list;
+    const plain = list.boxes.find((box) => box.sessionId === "cs_plain");
+    const login = list.boxes.find((box) => box.sessionId === "cs_login");
+    assert.isDefined(plain);
+    assert.isDefined(login);
+    assert.isUndefined(plain?.holdsLogin);
+    assert.isUndefined(plain?.loginPending);
+    assert.isTrue(login?.holdsLogin);
+    assert.isTrue(login?.loginPending);
+  }).pipe(Effect.scoped),
+);

@@ -98,6 +98,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.cloudCredentialsRemoveProviderKey]: "server",
   [WS_METHODS.cloudCredentialsSaveToken]: "server",
   [WS_METHODS.cloudCredentialsRemoveToken]: "server",
+  [WS_METHODS.cloudCredentialsSetOpenaiLogin]: "server",
   [WS_METHODS.cloudSessionsStart]: "server",
   [WS_METHODS.cloudSessionsList]: "server",
   [WS_METHODS.cloudSessionsStop]: "server",

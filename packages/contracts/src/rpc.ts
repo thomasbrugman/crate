@@ -55,6 +55,7 @@ import {
   CloudRemoveTokenInput,
   CloudSaveTokenInput,
   CloudSaveTokenResult,
+  CloudSetOpenaiLoginInput,
   CloudSetProviderKeyInput,
 } from "./cloudCredentials.ts";
 import {
@@ -646,6 +647,7 @@ export const WS_METHODS = {
   cloudCredentialsRemoveProviderKey: "cloudCredentials.removeProviderKey",
   cloudCredentialsSaveToken: "cloudCredentials.saveToken",
   cloudCredentialsRemoveToken: "cloudCredentials.removeToken",
+  cloudCredentialsSetOpenaiLogin: "cloudCredentials.setOpenaiLogin",
   cloudSessionsStart: "cloudSessions.start",
   cloudSessionsSetup: "cloudSessions.setup",
   cloudSessionsBuildSnapshot: "cloudSessions.buildSnapshot",
@@ -1123,6 +1125,11 @@ const WsCloudCredentialsSaveTokenRpc = Rpc.make(WS_METHODS.cloudCredentialsSaveT
 
 const WsCloudCredentialsRemoveTokenRpc = Rpc.make(WS_METHODS.cloudCredentialsRemoveToken, {
   payload: CloudRemoveTokenInput,
+  error: Schema.Union([CloudCredentialError, EnvironmentAuthorizationError]),
+});
+
+const WsCloudCredentialsSetOpenaiLoginRpc = Rpc.make(WS_METHODS.cloudCredentialsSetOpenaiLogin, {
+  payload: CloudSetOpenaiLoginInput,
   error: Schema.Union([CloudCredentialError, EnvironmentAuthorizationError]),
 });
 
@@ -2660,6 +2667,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsCloudCredentialsRemoveProviderKeyRpc,
   WsCloudCredentialsSaveTokenRpc,
   WsCloudCredentialsRemoveTokenRpc,
+  WsCloudCredentialsSetOpenaiLoginRpc,
   WsCloudSessionsStartRpc,
   WsCloudSessionsSetupRpc,
   WsCloudSessionsBuildSnapshotRpc,

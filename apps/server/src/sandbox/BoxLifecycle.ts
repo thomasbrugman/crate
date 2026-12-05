@@ -38,6 +38,18 @@ export interface BoxRecord {
   readonly state: BoxState;
   /** How the crate server was started in this Box. Absent on records from before T26c. */
   readonly server?: BoxServerSpec;
+  /**
+   * T29: the Box holds a ChatGPT (Codex) login written by the official CLI. It is never
+   * snapshotted and never paused, and its stop text reminds the owner to disconnect the
+   * session in ChatGPT settings. Absent on records from before T29.
+   */
+  readonly holdsLogin?: boolean;
+  /**
+   * T29: the Box was created for a device login the owner has not completed yet. Its crate
+   * server is not started until the login completes, and the sweep destroys it once the
+   * login's time limit passes. Absent on records from before T29.
+   */
+  readonly loginPending?: boolean;
 }
 
 interface LifecycleData {
@@ -52,6 +64,12 @@ export interface BoxLifecycleOptions {
   readonly idleStopMs?: number;
   /** Destroy any Box older than this, busy or not (default 6 h). */
   readonly maxAgeMs?: number;
+  /**
+   * T29: destroy a `loginPending` Box older than this (default 15 min). A device login the
+   * owner never finished must not keep a Box running: it holds at most a half-written login,
+   * and nothing has run in it yet, so no checkpoint.
+   */
+  readonly loginPendingTtlMs?: number;
   /** Is a turn or terminal running in the session server? Polled before an idle destroy. */
   readonly isBusy?: (record: BoxRecord, box: CrateBox) => Promise<boolean>;
   /** Is the crate server in the Box answering? */
@@ -93,7 +111,13 @@ export class BoxLifecycle {
   async register(
     sessionId: string,
     box: CrateBox,
-    meta: { repo: string; branch: string; server?: BoxServerSpec },
+    meta: {
+      repo: string;
+      branch: string;
+      server?: BoxServerSpec;
+      holdsLogin?: boolean;
+      loginPending?: boolean;
+    },
   ): Promise<void> {
     if (!box.id || !SAFE_ID.test(box.id)) {
       // The Box exists and may hold secrets: an untrackable Box must not keep running.
@@ -116,8 +140,28 @@ export class BoxLifecycle {
         lastActivity: now,
         state: "running",
         ...(meta.server ? { server: meta.server } : {}),
+        ...(meta.holdsLogin ? { holdsLogin: true } : {}),
+        ...(meta.loginPending ? { loginPending: true } : {}),
       };
     });
+  }
+
+  /**
+   * T29: the device login for this Box completed, so its crate server can start. Clears
+   * `loginPending` and records how the server was started (the same spec a T26c reopen uses).
+   * False when no such Box is recorded.
+   */
+  async completeLogin(sessionId: string, server: BoxServerSpec): Promise<boolean> {
+    const record = (await this.list()).find((r) => r.sessionId === sessionId);
+    // Pending only: a Box whose login already completed (or never had one) is not re-marked.
+    if (!record || record.loginPending !== true) return false;
+    await this.mutate((data) => {
+      const current = data.boxes[sessionId];
+      if (!current) return;
+      const { loginPending: _loginPending, ...rest } = current;
+      data.boxes[sessionId] = { ...rest, server, lastActivity: this.now() };
+    });
+    return true;
   }
 
   /**
@@ -263,6 +307,7 @@ export class BoxLifecycle {
     const now = this.now();
     const idleMs = this.o.idleStopMs ?? 0;
     const maxAge = this.o.maxAgeMs ?? 6 * 60 * 60 * 1000;
+    const loginPendingTtl = this.o.loginPendingTtlMs ?? 15 * 60 * 1000;
     const destroyed: string[] = [];
     await this.mutate(() => undefined); // flush debounced activity before judging idleness
     for (const record of await this.list()) {
@@ -271,6 +316,14 @@ export class BoxLifecycle {
       if (now - record.createdAt >= maxAge) {
         reason = true;
         hardCap = true; // Hard cap: even a Box with a stuck turn must not live forever.
+      } else if (record.loginPending && now - record.createdAt >= loginPendingTtl) {
+        // T29: an unfinished device login outlived its code. Nothing ran in the Box yet.
+        // Re-read under the write lock: a completeLogin that landed after this sweep's list
+        // already cleared the flag, and its just-completed Box must not be destroyed.
+        reason = await this.withLock(async () => {
+          const data = await this.load();
+          return data.boxes[record.sessionId]?.loginPending === true;
+        });
       } else if (
         idleMs > 0 &&
         (this.tabs.get(record.sessionId) ?? 0) === 0 &&
@@ -289,7 +342,10 @@ export class BoxLifecycle {
       }
       if (reason) {
         try {
-          await this.destroyRecorded(record, hardCap);
+          // A loginPending Box has no work to checkpoint: the login never completed.
+          await this.destroyRecorded(record, hardCap, {
+            skipCheckpoint: record.loginPending === true,
+          });
           destroyed.push(record.sessionId);
         } catch (cause) {
           console.warn(`crate: could not destroy box ${record.boxId}; will retry`, cause);

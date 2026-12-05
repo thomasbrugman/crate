@@ -233,4 +233,75 @@ describe("BoxLifecycle", () => {
     await writeFile(join(dir, "boxes.json"), "{not json");
     expect(await make().list()).toEqual([]);
   });
+
+  it("T29: register keeps the holdsLogin and loginPending flags, and completeLogin clears pending", async () => {
+    const { provider, lifecycle, make } = await setup();
+    const box = await provider.create(undefined);
+    await lifecycle.register("s1", box, {
+      ...meta,
+      holdsLogin: true,
+      loginPending: true,
+    });
+    const [record] = await lifecycle.list();
+    expect(record?.holdsLogin).toBe(true);
+    expect(record?.loginPending).toBe(true);
+    expect(record?.server).toBeUndefined();
+    // A second instance reads the flags from disk.
+    const [reloaded] = await make().list();
+    expect(reloaded?.holdsLogin).toBe(true);
+    expect(reloaded?.loginPending).toBe(true);
+
+    const server = { command: "crate serve", cwd: "/work" };
+    expect(await lifecycle.completeLogin("s1", server)).toBe(true);
+    const [done] = await lifecycle.list();
+    expect(done?.loginPending).toBeUndefined();
+    expect(done?.holdsLogin).toBe(true);
+    expect(done?.server).toEqual(server);
+    expect(await lifecycle.completeLogin("nope", server)).toBe(false);
+  });
+
+  it("T29: the sweep destroys an expired loginPending Box without checkpointing it", async () => {
+    let checkpointed = 0;
+    const { provider, lifecycle, clock } = await setup({
+      loginPendingTtlMs: 5_000,
+      beforeDestroy: async () => {
+        checkpointed += 1;
+      },
+    });
+    const pending = await provider.create(undefined);
+    await lifecycle.register("s1", pending, { ...meta, holdsLogin: true, loginPending: true });
+    const plain = await provider.create(undefined);
+    await lifecycle.register("s2", plain, { ...meta, holdsLogin: true });
+    clock.t += 4_000;
+    expect(await lifecycle.idleSweep()).toEqual([]);
+    clock.t += 2_000;
+    // The pending login expired; the completed login Box stays.
+    expect(await lifecycle.idleSweep()).toEqual(["s1"]);
+    expect(checkpointed).toBe(0);
+    expect((await lifecycle.list()).map((r) => r.sessionId)).toEqual(["s2"]);
+    await expect(provider.connect!(pending.id!)).rejects.toThrow();
+  });
+
+  it("T29: a login completed between the sweep's list and the destroy survives", async () => {
+    const { provider, lifecycle, clock } = await setup({ loginPendingTtlMs: 5_000 });
+    const box = await provider.create(undefined);
+    await lifecycle.register("s1", box, { ...meta, holdsLogin: true, loginPending: true });
+    clock.t += 10_000;
+    // The sweep's snapshot still shows the login pending ...
+    const stale = (await lifecycle.list())[0];
+    expect(stale?.loginPending).toBe(true);
+    // ... but the owner approved before the destroy: completeLogin clears the flag.
+    await lifecycle.completeLogin("s1", { command: "crate serve", cwd: "/work" });
+    const originalList = lifecycle.list.bind(lifecycle);
+    lifecycle.list = async () => [stale!];
+    try {
+      expect(await lifecycle.idleSweep()).toEqual([]);
+    } finally {
+      lifecycle.list = originalList;
+    }
+    expect((await lifecycle.list()).map((r) => r.sessionId)).toEqual(["s1"]);
+    await expect(provider.connect!(box.id!)).resolves.toBeDefined();
+    // And a second completeLogin on the completed Box is refused.
+    expect(await lifecycle.completeLogin("s1", { command: "x", cwd: "/y" })).toBe(false);
+  });
 });
