@@ -30,14 +30,15 @@ Exposing the server beyond this machine: pair other devices with `crate pair`, a
 
 These keep the upstream `T3CODE_*` names on purpose (they are part of the server's existing contract).
 
-| Variable              | Used for                                                                                                           |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `T3CODE_HOME`         | Data directory (same as `--base-dir`).                                                                             |
-| `T3CODE_LAN`          | Same as `--lan`.                                                                                                   |
-| `CRATE_BOX_CAP`       | Maximum running Boxes; a start over the cap is refused with a message. Default 5.                                  |
-| `CRATE_BOX_WARN_AT`   | A start shows a cost warning at this many running Boxes, at most once per hour. Default 4.                         |
-| `UPSTASH_BOX_API_KEY` | Upstash Box account key. Read from the server's environment only. Needed for cloud sessions.                       |
-| `GITHUB_TOKEN`        | Set by crate inside a session Box when a token is saved for the repo. Do not set it yourself on the host for this. |
+| Variable                   | Used for                                                                                                                                                                                                                                              |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `T3CODE_HOME`              | Data directory (same as `--base-dir`).                                                                                                                                                                                                                |
+| `T3CODE_LAN`               | Same as `--lan`.                                                                                                                                                                                                                                      |
+| `CRATE_BOX_CAP`            | Maximum running Boxes; a start over the cap is refused with a message. Default 5.                                                                                                                                                                     |
+| `CRATE_BOX_WARN_AT`        | A start shows a cost warning at this many running Boxes, at most once per hour. Default 4.                                                                                                                                                            |
+| `CRATE_BOX_SERVER_COMMAND` | Command that starts the crate server inside a session Box, listening on port 3773. Required: without it a cloud start answers "No crate server command is configured for the box". Run as-is in the Box, so set it only from trusted operator config. |
+| `UPSTASH_BOX_API_KEY`      | Upstash Box account key. Read from the server's environment only. Needed for cloud sessions.                                                                                                                                                          |
+| `GITHUB_TOKEN`             | Set by crate inside a session Box when a token is saved for the repo. Do not set it yourself on the host for this.                                                                                                                                    |
 
 ## Provider keys
 
