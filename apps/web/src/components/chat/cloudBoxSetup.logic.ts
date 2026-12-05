@@ -70,10 +70,20 @@ export function cloudBoxSetupOutcome(
 }
 
 /**
+ * The local t3.json read, tri-state: "unreadable" (a failed or truncated read) is NOT the same
+ * as "absent" - an unreadable file may exist, and overwriting it would destroy local work.
+ */
+export type LocalT3Json =
+  | { readonly kind: "absent" }
+  | { readonly kind: "present"; readonly contents: string }
+  | { readonly kind: "unreadable" };
+
+/**
  * The copy-back decision (design: the new t3.json lands in the project's working root,
  * uncommitted, never committed). "write" only when the local file still matches the version
  * the agent saw (or both are absent); a local edit made in the meantime wins and the content
- * is shown to copy by hand ("manual"). Nothing to copy back when the file did not change.
+ * is shown to copy by hand ("manual"), as is any file we could not read. Nothing to copy back
+ * when the file did not change.
  */
 export type CopyBackDecision = "write" | "manual" | "skip";
 
@@ -81,12 +91,12 @@ export function copyBackDecision(input: {
   readonly changed: boolean;
   /** The branch head's t3.json the agent saw; null when the head had none. */
   readonly previousT3Json: string | null;
-  /** The local working root's t3.json right now; null when absent or unreadable. */
-  readonly localT3Json: string | null;
+  readonly local: LocalT3Json;
 }): CopyBackDecision {
   if (!input.changed) return "skip";
-  if (input.localT3Json === input.previousT3Json) return "write";
-  // A local file we could not read is not a match: never overwrite on a guess.
+  if (input.local.kind === "unreadable") return "manual";
+  const localContents = input.local.kind === "present" ? input.local.contents : null;
+  if (localContents === input.previousT3Json) return "write";
   return "manual";
 }
 

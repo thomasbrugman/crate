@@ -27,6 +27,7 @@ import {
   copyBackDecision,
   type CloudBoxSetupOutcome,
   type CopyBackDecision,
+  type LocalT3Json,
 } from "./cloudBoxSetup.logic";
 
 export interface CloudBoxSetupRequest {
@@ -74,7 +75,6 @@ const copyBackToLocalProject = async (
   outcome: Extract<CloudBoxSetupOutcome, { kind: "complete" }>,
 ): Promise<CopyBackDecision | "no-local-project"> => {
   if (request.localCwd === null) return "no-local-project";
-  let localT3Json: string | null = null;
   const read = await executeAtomQuery(
     appAtomRegistry,
     projectEnvironment.readFile({
@@ -83,16 +83,20 @@ const copyBackToLocalProject = async (
     }),
     { label: "Read t3.json for the setup copy-back", reportFailure: false, refresh: true },
   );
-  if (read._tag === "Failure") {
-    // An unreadable local file is not a match: never overwrite on a guess.
-    localT3Json = null;
-  } else if (read.value.exists !== false && !read.value.truncated) {
-    localT3Json = read.value.contents;
+  // Tri-state: a failed or truncated read is NOT "absent" - the file may exist, and
+  // overwriting an unreadable file would destroy local work.
+  let local: LocalT3Json;
+  if (read._tag === "Failure" || read.value.truncated) {
+    local = { kind: "unreadable" };
+  } else if (read.value.exists === false) {
+    local = { kind: "absent" };
+  } else {
+    local = { kind: "present", contents: read.value.contents };
   }
   const decision = copyBackDecision({
     changed: outcome.changed,
     previousT3Json: outcome.previousT3Json,
-    localT3Json,
+    local,
   });
   if (decision !== "write") return decision;
   const written = await runAtomCommand(appAtomRegistry, projectEnvironment.writeFile, {
