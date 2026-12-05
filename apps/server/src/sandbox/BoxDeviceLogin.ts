@@ -46,12 +46,21 @@ export interface DeviceLoginBegin {
 
 const URL_PATTERN = /https:\/\/[^\s)"']+/;
 /** Codes look like ABCD-1234; fall back to a labeled word ("code: ABCD1234"). */
-const CODE_PATTERNS = [/\b([A-Z0-9]{4,}(?:-[A-Z0-9]{4,})+)\b/, /\bcode[:\s]+([A-Z0-9-]{4,})/i];
+const CODE_PATTERNS = [
+  /\b([A-Z0-9]{4,}(?:-[A-Z0-9]{4,})+)\b/,
+  // The labeled word must contain a digit or a hyphen: Codex v0.172.0 prints "...device code
+  // authorization:" before the real code, which a bare word match took for the code.
+  /\bcode[:\s]+((?=[A-Z0-9-]*[0-9-])[A-Z0-9-]{4,})/i,
+];
+/** The CLI colors its output; escape sequences glue to the code and break word boundaries. */
+// eslint-disable-next-line no-control-regex
+const ANSI_PATTERN = /\x1b\[[0-9;]*[A-Za-z]/g;
 
 export function parseDeviceLoginOutput(text: string): {
   verificationUrl: string;
   userCode: string;
 } | null {
+  text = text.replace(ANSI_PATTERN, "");
   const url = URL_PATTERN.exec(text)?.[0];
   if (url === undefined) return null;
   for (const pattern of CODE_PATTERNS) {
