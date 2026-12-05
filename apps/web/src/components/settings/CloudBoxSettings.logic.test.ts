@@ -3,6 +3,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   boxAgeText,
   boxCapText,
+  cloudBoxRowStatus,
+  cloudBoxStopMentionsLogin,
   credentialFailure,
   endingText,
   parseRepoList,
@@ -72,5 +74,33 @@ describe("boxCapText", () => {
     const boxes = [{ status: "running" }, { status: "paused" }, { status: "unknown" }] as const;
     expect(boxCapText({ boxes, cap: 2 })).toEqual({ running: 1, cap: 2, atCap: false });
     expect(boxCapText({ boxes: [{ status: "running" }], cap: 1 }).atCap).toBe(true);
+  });
+});
+
+describe("cloudBoxRowStatus", () => {
+  it("puts a pending sign-in ahead of the raw status", () => {
+    expect(cloudBoxRowStatus({ status: "running", loginPending: true })).toBe("waiting-for-login");
+    expect(cloudBoxRowStatus({ status: "running", loginPending: true, holdsLogin: true })).toBe(
+      "waiting-for-login",
+    );
+  });
+
+  it("marks a running box that holds a ChatGPT session", () => {
+    expect(cloudBoxRowStatus({ status: "running", holdsLogin: true })).toBe("running-signed-in");
+    expect(cloudBoxRowStatus({ status: "running" })).toBe("running");
+    expect(cloudBoxRowStatus({ status: "running", holdsLogin: false })).toBe("running");
+  });
+
+  it("passes paused and unknown through", () => {
+    expect(cloudBoxRowStatus({ status: "paused" })).toBe("paused");
+    expect(cloudBoxRowStatus({ status: "unknown", holdsLogin: true })).toBe("unknown");
+  });
+});
+
+describe("cloudBoxStopMentionsLogin", () => {
+  it("is true only for a box holding a ChatGPT session", () => {
+    expect(cloudBoxStopMentionsLogin({ holdsLogin: true })).toBe(true);
+    expect(cloudBoxStopMentionsLogin({ holdsLogin: false })).toBe(false);
+    expect(cloudBoxStopMentionsLogin({})).toBe(false);
   });
 });

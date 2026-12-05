@@ -2091,6 +2091,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:cloud-credentials:remove-token",
       tag: WS_METHODS.cloudCredentialsRemoveToken,
     }),
+    cloudCredentialsSetOpenaiLogin: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-credentials:set-openai-login",
+      tag: WS_METHODS.cloudCredentialsSetOpenaiLogin,
+    }),
     cloudSessionsStart: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:cloud-sessions:start",
       tag: WS_METHODS.cloudSessionsStart,
@@ -2118,6 +2122,10 @@ export function createServerEnvironmentAtoms<R, E>(
     cloudSessionsBuildSnapshot: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:cloud-sessions:build-snapshot",
       tag: WS_METHODS.cloudSessionsBuildSnapshot,
+    }),
+    cloudSessionsCompleteLogin: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cloud-sessions:complete-login",
+      tag: WS_METHODS.cloudSessionsCompleteLogin,
     }),
     listTextGeneratorModels: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:list-text-generator-models",

@@ -23,6 +23,18 @@ export type CloudBoxStartOutcome =
       readonly description: string;
       /** Where the message's action goes, if it has one. */
       readonly action: "cloud-settings" | "snapshot-setup" | null;
+    }
+  | {
+      /**
+       * T29 (docs/crate/design/T29-subscription-login.md): the Box waits on the owner's ChatGPT
+       * sign-in. The sign-in dialog (cloudBoxLoginFlow) shows the URL and code.
+       */
+      readonly kind: "loginRequired";
+      readonly loginId: string;
+      readonly sessionId: string;
+      readonly verificationUrl: string;
+      readonly userCode: string;
+      readonly expiresAt: number;
     };
 
 const providerLabel = (provider: "anthropic" | "openai"): string =>
@@ -83,20 +95,30 @@ export function cloudBoxStartOutcome(
         action: "cloud-settings",
       };
     case "loginRequired":
-      // T29 slice C replaces this with the sign-in dialog that shows the URL and code.
       return {
-        kind: "blocked",
-        title: resolve(msg("ChatGPT sign-in needs an app update")),
-        description: resolve(
-          msg("This app version cannot show the sign-in code yet. Add an OpenAI API key in Settings to start a cloud box."),
-        ),
-        action: "cloud-settings",
+        kind: "loginRequired",
+        loginId: result.loginId,
+        sessionId: result.sessionId,
+        verificationUrl: result.verificationUrl,
+        userCode: result.userCode,
+        expiresAt: result.expiresAt,
       };
     case "loginUnavailable":
       return {
         kind: "blocked",
-        title: resolve(msg("ChatGPT sign-in is not available here")),
-        description: resolve(msg("Add an OpenAI API key in Settings to start a cloud box.")),
+        title: resolve(msg("ChatGPT sign-in is not available")),
+        description:
+          result.reason === "device-code-disabled"
+            ? resolve(
+                msg(
+                  "Device-code sign-in is off for this ChatGPT account. Turn it on in the ChatGPT security settings, or add an OpenAI API key in Settings.",
+                ),
+              )
+            : resolve(
+                msg(
+                  "OpenAI could not start a sign-in. Try again, or add an OpenAI API key in Settings.",
+                ),
+              ),
         action: "cloud-settings",
       };
     case "notConfigured":

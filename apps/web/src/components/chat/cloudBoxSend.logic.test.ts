@@ -100,7 +100,7 @@ describe("cloudBoxStartOutcome", () => {
     );
   });
 
-  it("maps the T29 login answers to honest stopgaps until the sign-in dialog lands", () => {
+  it("passes loginRequired through for the sign-in dialog", () => {
     expect(
       cloudBoxStartOutcome(
         {
@@ -109,20 +109,35 @@ describe("cloudBoxStartOutcome", () => {
           sessionId: "cs_login1",
           verificationUrl: "https://auth.openai.com/codex/device",
           userCode: "ABCD-1234",
-          expiresAt: Date.now() + 60_000,
+          expiresAt: 123_000,
         },
         noSetup,
       ),
-    ).toMatchObject({
-      kind: "blocked",
-      title: "ChatGPT sign-in needs an app update",
-      action: "cloud-settings",
+    ).toEqual({
+      kind: "loginRequired",
+      loginId: "l1",
+      sessionId: "cs_login1",
+      verificationUrl: "https://auth.openai.com/codex/device",
+      userCode: "ABCD-1234",
+      expiresAt: 123_000,
     });
+  });
+
+  it("maps loginUnavailable to copy per reason, always with the API key fallback", () => {
     expect(
       cloudBoxStartOutcome({ kind: "loginUnavailable", reason: "device-code-disabled" }, noSetup),
-    ).toMatchObject({
+    ).toEqual({
       kind: "blocked",
-      title: "ChatGPT sign-in is not available here",
+      title: "ChatGPT sign-in is not available",
+      description:
+        "Device-code sign-in is off for this ChatGPT account. Turn it on in the ChatGPT security settings, or add an OpenAI API key in Settings.",
+      action: "cloud-settings",
+    });
+    expect(cloudBoxStartOutcome({ kind: "loginUnavailable", reason: "failed" }, noSetup)).toEqual({
+      kind: "blocked",
+      title: "ChatGPT sign-in is not available",
+      description:
+        "OpenAI could not start a sign-in. Try again, or add an OpenAI API key in Settings.",
       action: "cloud-settings",
     });
   });

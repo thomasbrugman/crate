@@ -40,6 +40,7 @@ import {
   cloudBoxStartOutcome,
   cloudBoxThrownMessage,
 } from "./cloudBoxSend.logic";
+import { awaitCloudBoxLogin } from "./cloudBoxLoginFlow";
 
 const CLOUD_BOX_PROJECT_WAIT_MS = 15_000;
 
@@ -102,7 +103,21 @@ export function useCloudBoxStart(input: UseCloudBoxStartInput) {
         return false;
       }
       // T25c: the setup button is wired (cloudSessions.setup), so noSnapshot offers it.
-      const outcome = cloudBoxStartOutcome(startResponse.value, { snapshotSetupAvailable: true });
+      let outcome = cloudBoxStartOutcome(startResponse.value, { snapshotSetupAvailable: true });
+      // T29: a loginRequired answer opens the sign-in dialog and waits for the owner. The wait's
+      // started result carries the same fields a plain started start carries; the wait already
+      // toasted or was canceled on every null, so nothing more is said here.
+      if (outcome.kind === "loginRequired") {
+        const loginResult = await awaitCloudBoxLogin(primaryEnvironmentId, outcome);
+        if (loginResult === null) return false;
+        outcome = {
+          kind: "started",
+          sessionId: loginResult.sessionId,
+          boxId: loginResult.boxId,
+          workdir: loginResult.workdir,
+          costWarning: loginResult.costWarning ?? null,
+        };
+      }
       if (outcome.kind === "blocked") {
         toastManager.add(
           stackedThreadToast({
