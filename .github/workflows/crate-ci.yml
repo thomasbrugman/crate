@@ -32,7 +32,15 @@ jobs:
         uses: ./.github/actions/setup-ci-deps
 
       - name: Typecheck
-        run: vp run typecheck
+        run: vp run typecheck --concurrency-limit 2
+
+      - name: Typecheck apps/server with visible errors
+        working-directory: apps/server
+        run: |
+          ../../node_modules/.bin/effect-tsgo tsrs --noEmit --singleThreaded > server-tc.log 2>&1; code=$?
+          grep -E "error TS" server-tc.log || true
+          tail -1 server-tc.log
+          exit $code
 
   test:
     name: Test
