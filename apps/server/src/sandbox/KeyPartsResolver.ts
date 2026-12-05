@@ -37,7 +37,8 @@ const ROOT_INSTALL_COMMANDS: ReadonlyArray<readonly [string, string]> = [
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 15_000;
 
-export const DEFAULT_WORKDIR = "/workspace/repo";
+/** Under the Box's working directory: a snapshot is documented to keep /workspace/home, and the first smoke run found /workspace/repo missing after a restore. */
+export const DEFAULT_WORKDIR = "/workspace/home/repo";
 
 /**
  * SMOKE-TEST PENDING: the crate source the build Box installs the crate server from (option 1).
