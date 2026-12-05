@@ -637,8 +637,8 @@ function RunningBoxesSection(props: {
                     <span className="text-xs text-muted-foreground">
                       {cloudBoxStopMentionsLogin(box) ? (
                         <T>
-                          Delete this box? Anything running in it is lost. Its ChatGPT sign-in goes
-                          with it.
+                          Delete this box? Anything running in it is lost. Afterwards, disconnect
+                          this session in ChatGPT settings, Security.
                         </T>
                       ) : (
                         <T>Delete this box? Anything running in it is lost.</T>
