@@ -64,6 +64,55 @@ export const CloudBoxList = Schema.Struct({
 });
 export type CloudBoxList = typeof CloudBoxList.Type;
 
+/**
+ * T25c (design/T25c-setup-button.md): run the standardized setup prompt in a large Box so the
+ * agent writes or fixes the repo's t3.json Setup script. Builds nothing: the owner approves the
+ * result before `cloudSessions.buildSnapshot` runs the script.
+ */
+export const CloudSessionSetupInput = Schema.Struct({
+  repo: Schema.String,
+  branch: Schema.String,
+  harness: Schema.String,
+  repoVisibility: Schema.optional(Schema.Literals(["public", "private"])),
+});
+export type CloudSessionSetupInput = typeof CloudSessionSetupInput.Type;
+
+export const CloudSessionSetupResult = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("setup-complete"),
+    /** The full t3.json content the agent produced (its only hand-back). */
+    t3Json: Schema.String,
+    /** Whether it differs from the branch head's version. */
+    changed: Schema.Boolean,
+    /** The branch head's version the agent saw, for the client's clean-apply check. */
+    previousT3Json: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({ kind: Schema.Literal("capReached"), cap: Schema.Number, running: Schema.Number }),
+  Schema.Struct({ kind: Schema.Literal("harnessUnavailable"), harness: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("missingKey"), provider: CloudProviderKeyName }),
+  Schema.Struct({ kind: Schema.Literal("notConfigured"), reason: Schema.Literals(["box-key"]) }),
+]);
+export type CloudSessionSetupResult = typeof CloudSessionSetupResult.Type;
+
+/**
+ * T25c: build the environment snapshot from a t3.json the owner approved. The server validates
+ * the content and builds exactly what was shown.
+ */
+export const CloudSessionBuildSnapshotInput = Schema.Struct({
+  repo: Schema.String,
+  branch: Schema.String,
+  /** The approved t3.json content (max 64 KB, must declare a Setup script). */
+  t3Json: Schema.String,
+});
+export type CloudSessionBuildSnapshotInput = typeof CloudSessionBuildSnapshotInput.Type;
+
+export const CloudSessionBuildSnapshotResult = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("built") }),
+  Schema.Struct({ kind: Schema.Literal("capReached"), cap: Schema.Number, running: Schema.Number }),
+  Schema.Struct({ kind: Schema.Literal("notConfigured"), reason: Schema.Literals(["box-key"]) }),
+]);
+export type CloudSessionBuildSnapshotResult = typeof CloudSessionBuildSnapshotResult.Type;
+
 export const CloudSessionStopInput = Schema.Struct({ sessionId: Schema.String });
 export type CloudSessionStopInput = typeof CloudSessionStopInput.Type;
 
@@ -109,6 +158,7 @@ export class CloudSessionError extends Schema.TaggedError<CloudSessionError>()(
       "stop-failed",
       "list-failed",
       "reopen-failed",
+      "setup-failed",
     ]),
   },
 ) {
@@ -121,6 +171,8 @@ export class CloudSessionError extends Schema.TaggedError<CloudSessionError>()(
           ? "The cloud box could not be stopped. It is still listed, so you can try again."
           : this.reason === "reopen-failed"
             ? "The cloud box could not be reopened. It is still listed, so you can try again."
-            : "The list of cloud boxes could not be read.";
+            : this.reason === "setup-failed"
+              ? "The project setup could not be completed. Nothing was left running."
+              : "The list of cloud boxes could not be read.";
   }
 }

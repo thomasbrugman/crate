@@ -166,6 +166,13 @@ export interface EnvironmentSetupInput {
   readonly gitToken?: string;
   /** The project's t3.json setup script command, when the repo has one. */
   readonly setupScript?: string;
+  /**
+   * T25c: t3.json content to write into the checkout before the key check and snapshot. The
+   * setup button's agent hands back an uncommitted t3.json the owner approved; the build must
+   * hold THAT content, not the committed file, so the snapshot matches the key it is registered
+   * under. The caller sets keyParts.setupScriptHash to the overlay's hash.
+   */
+  readonly t3JsonOverlay?: string;
   readonly snapshotPrefix?: string;
   /**
    * T6: rebuild even when a matching ready entry exists (manual refresh for rotted apt
@@ -423,6 +430,11 @@ async function setupEnvironmentInner(
         cloneBox.run(`git -C ${sh(workdir)} checkout --detach ${sh(input.keyParts.commitSha)}`),
         "git checkout",
       );
+      // T25c: the owner-approved but uncommitted t3.json goes in before the key check, so the
+      // check covers exactly what the snapshot will hold.
+      if (input.t3JsonOverlay !== undefined) {
+        await cloneBox.writeFile(`${workdir}/t3.json`, input.t3JsonOverlay);
+      }
       await verifyKeyMatchesCheckout(cloneBox, input.keyParts);
       await cleanupBox(cloneBox, CLONE_CLEANUP_COMMAND);
       if (input.gitToken) {

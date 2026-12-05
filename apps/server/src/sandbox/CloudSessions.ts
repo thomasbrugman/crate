@@ -1,4 +1,6 @@
-// @effect-diagnostics globalConsole:off globalTimers:off globalFetch:off
+// @effect-diagnostics globalConsole:off globalTimers:off globalFetch:off nodeBuiltinImport:off
+// @effect-diagnostics runEffectInsideEffect:off - withStartLock bridges the promise-based
+// setup/build paths onto the Effect start-lock semaphore on purpose; it shares no services.
 /**
  * Ticket T25a (2/2): the server's cloud session service (design/T25-cloud-thread.md).
  *
@@ -10,19 +12,31 @@
  * Ticket T26c adds `cloudSessions.reopen` (design/T26-running-boxes.md): after a Host restart the
  * gateway registry is empty, so a recorded Box is re-registered when its server answers the
  * derived credential, and its server is started again in place when it does not.
+ *
+ * Ticket T25c (design/T25c-setup-button.md) adds `cloudSessions.setup` (the standardized setup
+ * prompt in a large Box, hands back only the t3.json) and `cloudSessions.buildSnapshot` (builds
+ * the environment snapshot from the owner-approved t3.json), and wires the real key-parts
+ * resolver into starts, so a start after a setup finds the snapshot the build registered.
  */
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
+import { createHash } from "node:crypto";
 import { CloudSessionError } from "@t3tools/contracts";
+import packageJson from "../../package.json" with { type: "json" };
 import type {
   CloudBoxList,
   CloudBoxSummary,
+  CloudSessionBuildSnapshotInput,
+  CloudSessionBuildSnapshotResult,
   CloudSessionReopenInput,
   CloudSessionReopenResult,
+  CloudSessionSetupInput,
+  CloudSessionSetupResult,
   CloudSessionStartInput,
   CloudSessionStartResult,
   CloudSessionStopInput,
@@ -40,7 +54,15 @@ import {
   type CloudSessionStartDeps,
 } from "./CloudSessionStart.ts";
 import { isNotFound, type BoxRecord } from "./BoxLifecycle.ts";
-import { CredentialStore, isValidRepo, type CredentialError } from "./CredentialStore.ts";
+import {
+  CredentialStore,
+  isValidRepo,
+  REPO_TOKEN_ENV,
+  type CredentialError,
+} from "./CredentialStore.ts";
+import { setupEnvironment } from "./EnvironmentSetup.ts";
+import { CRATE_SOURCE_REF, extractSetupScript, makeKeyPartsResolver } from "./KeyPartsResolver.ts";
+import { runSetupForProject } from "./SetupRun.ts";
 import type { CrateBox } from "./SandboxProvider.ts";
 import { sharedSandboxRuntime, type SandboxRuntime } from "./SandboxRuntime.ts";
 import { isSafeBranchName } from "./SessionStart.ts";
@@ -64,6 +86,21 @@ export class CloudSessions extends Context.Service<
     readonly reopen: (
       input: CloudSessionReopenInput,
     ) => Effect.Effect<CloudSessionReopenResult, CloudSessionError>;
+    /**
+     * T25c: run the standardized setup prompt in a large Box and hand back the t3.json, so the
+     * owner can approve it. Builds nothing. Single-flight per repo+branch; counts against the cap.
+     */
+    readonly setup: (
+      input: CloudSessionSetupInput,
+    ) => Effect.Effect<CloudSessionSetupResult, CloudSessionError>;
+    /**
+     * T25c: build the environment snapshot from the t3.json the owner approved. The content is
+     * validated (parseable, a Setup script with a command, size-capped) and built exactly as
+     * shown, through the T5 secret-free two-Box build with the approved file as the overlay.
+     */
+    readonly buildSnapshot: (
+      input: CloudSessionBuildSnapshotInput,
+    ) => Effect.Effect<CloudSessionBuildSnapshotResult, CloudSessionError>;
     /** The gateway's lookup: only Boxes this server started. */
     readonly resolveBox: (sessionId: string) => GatewayBox | undefined;
     /**
@@ -75,13 +112,9 @@ export class CloudSessions extends Context.Service<
   }
 >()("t3/sandbox/CloudSessions") {}
 
-/**
- * Snapshots are created by the setup button (T25c), which also records what is needed to derive
- * the key parts. Until then the registry is empty and `startCloudSession` answers `noSnapshot`
- * before this is called, so reaching it means a registry entry this build cannot use.
- */
-const unresolvableKeyParts: CloudSessionStartDeps["resolveKeyParts"] = () =>
-  Promise.reject(new Error("no snapshot builder is wired yet"));
+/** sha256 hex of a string, for the approved t3.json overlay's hash. */
+const sha256Hex = (value: string): string =>
+  createHash("sha256").update(value, "utf8").digest("hex");
 
 interface StartFailure {
   readonly errorName: string;
@@ -122,6 +155,12 @@ export interface CloudSessionsOptions {
   readonly probeBox?: ((box: CrateBox, credential: string) => Promise<boolean>) | undefined;
   /** T26c: tests replace the in-place server restart to count it without a real process. */
   readonly restartServerInBox?: typeof startServerInBox | undefined;
+  /** T25c: tests replace the setup run to avoid an agent Box. */
+  readonly setupImpl?: typeof runSetupForProject | undefined;
+  /** T25c: tests replace the snapshot build to avoid the two-Box pipeline. */
+  readonly setupEnvironmentImpl?: typeof setupEnvironment | undefined;
+  /** T25c: tests replace the GitHub-reading resolver to stay off the network. */
+  readonly resolveKeyParts?: CloudSessionStartDeps["resolveKeyParts"] | undefined;
 }
 
 /**
@@ -196,6 +235,43 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
   const credentialFor = async (sessionId: string): Promise<string> =>
     deriveBoxCredential(await hostKey(), sessionId);
 
+  // T25c: the best-matching repo token for the resolver and the snapshot build, without
+  // requiring a provider key (T24 scope rules, same as a session's).
+  const tokenForRepo = async (repo: string): Promise<string | undefined> => {
+    const found = await runPromise(store.repoToken({ repo }));
+    return Option.isNone(found) ? undefined : found.value;
+  };
+
+  // T25c: the real key-parts resolver (design/T25c-setup-button.md). The provider account is
+  // pinned by a hash of the Box key and the host by a stored random id, so a snapshot is never
+  // shared across Box accounts or crate users. The crate build string changes with the server
+  // version and the pinned crate source ref, so either change rebuilds the snapshot.
+  let hostIdPromise: Promise<string> | undefined;
+  const hostId = (): Promise<string> => {
+    hostIdPromise ??= runPromise(secretStore.getOrCreateRandom("crate-box-host-id", 16))
+      .then((bytes) => Buffer.from(bytes).toString("hex"))
+      .catch((cause: unknown) => {
+        hostIdPromise = undefined;
+        throw cause;
+      });
+    return hostIdPromise;
+  };
+  const defaultResolveKeyParts: CloudSessionStartDeps["resolveKeyParts"] = async (repo, branch) => {
+    const active = runtime;
+    if (active === undefined) throw new Error("no sandbox runtime is configured");
+    const resolver = makeKeyPartsResolver({
+      identity: {
+        provider: active.provider.name,
+        providerAccount: sha256Hex(env.UPSTASH_BOX_API_KEY || active.provider.name).slice(0, 16),
+        hostUser: await hostId(),
+        crateBuild: `server-${packageJson.version}+crate-${CRATE_SOURCE_REF}`,
+      },
+      tokenForRepo,
+    });
+    return resolver(repo, branch);
+  };
+  const resolveKeyParts = options.resolveKeyParts ?? defaultResolveKeyParts;
+
   // The store's failure is handed to the start module as a plain rejection, not wrapped in the
   // runtime's own failure type, so `missingKey` is an answer and never a thrown error.
   const sessionSecrets: CloudSessionStartDeps["sessionSecrets"] = async (input) => {
@@ -238,7 +314,7 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
             },
             sessionSecrets,
             credentialFor,
-            resolveKeyParts: unresolvableKeyParts,
+            resolveKeyParts,
             serverCommand: serverCommand === "" ? undefined : serverCommand,
           },
           {
@@ -266,6 +342,28 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
 
   // One start at a time: the cap check and the Box creation are one step.
   const startLock = Semaphore.makeUnsafe(1);
+
+  /**
+   * Run promise-based work under the start lock, so a setup or a snapshot build cannot pass
+   * the cap check while a start (or another setup/build) is between its own check and create.
+   * The wrapped outcome rides the success channel, so a rejection is rethrown untouched.
+   */
+  const withStartLock = async <A>(work: () => Promise<A>): Promise<A> => {
+    const outcome = await Effect.runPromise(
+      startLock.withPermits(1)(
+        // The outcome rides the success channel: a rejection is data here, rethrown below.
+        Effect.promise(async () => {
+          try {
+            return { ok: true as const, value: await work() };
+          } catch (cause) {
+            return { ok: false as const, cause };
+          }
+        }),
+      ),
+    );
+    if (!outcome.ok) throw outcome.cause;
+    return outcome.value;
+  };
 
   const start: (typeof CloudSessions)["Service"]["start"] = (input) => {
     if (!isValidRepo(input.repo) || !isSafeBranchName(input.branch)) {
@@ -502,11 +600,119 @@ export const make = Effect.fn("CloudSessions.make")(function* (options: CloudSes
     );
   };
 
+  // T25c: single-flight per repo+branch: two clicks share one agent Box, and the lifecycle
+  // record inside it is what the cap and the sweep see while it runs.
+  const setupInFlight = new Map<string, Promise<CloudSessionSetupResult>>();
+
+  const setupOnce = async (input: CloudSessionSetupInput): Promise<CloudSessionSetupResult> => {
+    const active = runtime;
+    if (active === undefined) return { kind: "notConfigured", reason: "box-key" };
+    // Under the start lock: the cap check and the Box creation (inside the setup run) are one
+    // step, like a start's. The lock is held for the whole run because the create happens
+    // inside it; the hold is bounded by the run's 20-minute wall-clock cap, and setups are
+    // owner-triggered and rare.
+    return withStartLock(async () => {
+      const recorded = await active.lifecycle.list();
+      const running = recorded.filter((record) => record.state === "running").length;
+      if (running >= cap) return { kind: "capReached", cap, running };
+      return (options.setupImpl ?? runSetupForProject)(
+        {
+          provider: active.provider,
+          lifecycle: active.lifecycle,
+          sessionSecrets,
+        },
+        {
+          repo: input.repo,
+          branch: input.branch,
+          harness: input.harness,
+          ...(input.repoVisibility ? { repoVisibility: input.repoVisibility } : {}),
+        },
+      );
+    });
+  };
+
+  const setup: (typeof CloudSessions)["Service"]["setup"] = (input) => {
+    if (!isValidRepo(input.repo) || !isSafeBranchName(input.branch)) {
+      return Effect.fail(new CloudSessionError({ reason: "invalid-request" }));
+    }
+    if (runtime === undefined) {
+      return Effect.succeed({ kind: "notConfigured", reason: "box-key" });
+    }
+    return Effect.tryPromise({
+      try: () => {
+        const flightKey = `${input.repo.toLowerCase()}#${input.branch}`;
+        const existing = setupInFlight.get(flightKey);
+        if (existing) return existing;
+        const promise = setupOnce(input);
+        setupInFlight.set(flightKey, promise);
+        promise.then(
+          () => setupInFlight.delete(flightKey),
+          () => setupInFlight.delete(flightKey),
+        );
+        return promise;
+      },
+      catch: (cause): StartFailure => ({ errorName: errorNameOf(cause) }),
+    }).pipe(
+      Effect.tapError((failure) =>
+        Effect.logWarning("Cloud setup failed", { error: failure.errorName }),
+      ),
+      Effect.mapError(() => new CloudSessionError({ reason: "setup-failed" })),
+    );
+  };
+
+  // T25c: build the snapshot from the owner-approved t3.json. Validates the content first;
+  // the build runs exactly what was shown (the overlay), never the committed file.
+  const buildSnapshot: (typeof CloudSessions)["Service"]["buildSnapshot"] = (input) => {
+    if (!isValidRepo(input.repo) || !isSafeBranchName(input.branch)) {
+      return Effect.fail(new CloudSessionError({ reason: "invalid-request" }));
+    }
+    if (runtime === undefined) {
+      return Effect.succeed({ kind: "notConfigured", reason: "box-key" });
+    }
+    const active = runtime;
+    return Effect.tryPromise({
+      try: async (): Promise<CloudSessionBuildSnapshotResult> => {
+        if (input.t3Json.length > 64 * 1024) throw new Error("t3.json is too large");
+        const setupScript = extractSetupScript(input.t3Json);
+        if (setupScript === undefined) throw new Error("t3.json declares no Setup script");
+        // Under the start lock: the cap check and the build Box's creation (inside
+        // setupEnvironment) are one step, like a start's. The hold lasts the build (install
+        // plus snapshot), and builds are owner-triggered and rare.
+        return withStartLock(async () => {
+          const recorded = await active.lifecycle.list();
+          const running = recorded.filter((record) => record.state === "running").length;
+          if (running >= cap) return { kind: "capReached", cap, running };
+          const resolved = await resolveKeyParts(input.repo, input.branch);
+          const gitToken = await tokenForRepo(input.repo);
+          await (options.setupEnvironmentImpl ?? setupEnvironment)({
+            provider: active.provider,
+            registry: active.registry,
+            // The approved content's hash, so the key covers exactly what the build writes in.
+            keyParts: { ...resolved.keyParts, setupScriptHash: sha256Hex(input.t3Json) },
+            ...(gitToken ? { gitToken } : {}),
+            setupScript,
+            t3JsonOverlay: input.t3Json,
+            ...(active.journal ? { journal: active.journal } : {}),
+          });
+          return { kind: "built" } as const;
+        });
+      },
+      catch: (cause): StartFailure => ({ errorName: errorNameOf(cause) }),
+    }).pipe(
+      Effect.tapError((failure) =>
+        Effect.logWarning("Cloud snapshot build failed", { error: failure.errorName }),
+      ),
+      Effect.mapError(() => new CloudSessionError({ reason: "setup-failed" })),
+    );
+  };
+
   return CloudSessions.of({
     start,
     list,
     stop,
     reopen,
+    setup,
+    buildSnapshot,
     resolveBox: (id) => boxes.get(id),
     dropGatewayEntry: (id) => void boxes.delete(id),
   });

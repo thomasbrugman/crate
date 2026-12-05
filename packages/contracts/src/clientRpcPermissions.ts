@@ -38,6 +38,9 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.cloudCredentialsRemoveToken]: AuthSettingsWriteScope,
   // Starting a cloud Box spends the saved keys and the Box account.
   [WS_METHODS.cloudSessionsStart]: AuthSettingsWriteScope,
+  // Setup runs an agent with the saved keys; buildSnapshot builds what the owner approved.
+  [WS_METHODS.cloudSessionsSetup]: AuthSettingsWriteScope,
+  [WS_METHODS.cloudSessionsBuildSnapshot]: AuthSettingsWriteScope,
   // The list names repos and branches that are running with keys; stop destroys a Box.
   [WS_METHODS.cloudSessionsList]: AuthSettingsWriteScope,
   [WS_METHODS.cloudSessionsStop]: AuthSettingsWriteScope,

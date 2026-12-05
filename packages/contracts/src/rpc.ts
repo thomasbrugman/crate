@@ -59,7 +59,11 @@ import {
 } from "./cloudCredentials.ts";
 import {
   CloudBoxList,
+  CloudSessionBuildSnapshotInput,
+  CloudSessionBuildSnapshotResult,
   CloudSessionError,
+  CloudSessionSetupInput,
+  CloudSessionSetupResult,
   CloudSessionReopenInput,
   CloudSessionReopenResult,
   CloudSessionStartInput,
@@ -643,6 +647,8 @@ export const WS_METHODS = {
   cloudCredentialsSaveToken: "cloudCredentials.saveToken",
   cloudCredentialsRemoveToken: "cloudCredentials.removeToken",
   cloudSessionsStart: "cloudSessions.start",
+  cloudSessionsSetup: "cloudSessions.setup",
+  cloudSessionsBuildSnapshot: "cloudSessions.buildSnapshot",
   cloudSessionsList: "cloudSessions.list",
   cloudSessionsStop: "cloudSessions.stop",
   cloudSessionsReopen: "cloudSessions.reopen",
@@ -1123,6 +1129,18 @@ const WsCloudCredentialsRemoveTokenRpc = Rpc.make(WS_METHODS.cloudCredentialsRem
 const WsCloudSessionsStartRpc = Rpc.make(WS_METHODS.cloudSessionsStart, {
   payload: CloudSessionStartInput,
   success: CloudSessionStartResult,
+  error: Schema.Union([CloudSessionError, EnvironmentAuthorizationError]),
+});
+
+const WsCloudSessionsSetupRpc = Rpc.make(WS_METHODS.cloudSessionsSetup, {
+  payload: CloudSessionSetupInput,
+  success: CloudSessionSetupResult,
+  error: Schema.Union([CloudSessionError, EnvironmentAuthorizationError]),
+});
+
+const WsCloudSessionsBuildSnapshotRpc = Rpc.make(WS_METHODS.cloudSessionsBuildSnapshot, {
+  payload: CloudSessionBuildSnapshotInput,
+  success: CloudSessionBuildSnapshotResult,
   error: Schema.Union([CloudSessionError, EnvironmentAuthorizationError]),
 });
 
@@ -2643,6 +2661,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsCloudCredentialsSaveTokenRpc,
   WsCloudCredentialsRemoveTokenRpc,
   WsCloudSessionsStartRpc,
+  WsCloudSessionsSetupRpc,
+  WsCloudSessionsBuildSnapshotRpc,
   WsCloudSessionsListRpc,
   WsCloudSessionsStopRpc,
   WsCloudSessionsReopenRpc,
