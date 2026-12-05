@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -17,12 +18,19 @@ const SHA = "a".repeat(40);
 const T3 = '{"scripts":[{"name":"Setup","command":"pnpm install","runOnWorktreeCreate":true}]}';
 const LOCK = "lockfile-contents";
 
+/** A stable fake blob sha per path. */
+const blobShaOf = (path: string) => Buffer.from(path).toString("hex").padEnd(40, "0").slice(0, 40);
+
 const b64 = (value: string) => Buffer.from(value, "utf8").toString("base64");
 
 interface FakeGitHub {
   readonly t3Json?: string;
   readonly lockfiles?: Record<string, string>;
   readonly headMissing?: boolean;
+  /** Lockfiles over GitHub's 1 MB contents limit: contents answers encoding none; the blob API serves them. */
+  readonly bigLockfiles?: Record<string, string>;
+  /** The blob API fails (an error status). */
+  readonly blobFails?: boolean;
   readonly seenAuth: string[];
 }
 
@@ -38,13 +46,24 @@ const fakeFetch = (gh: FakeGitHub): typeof fetch => {
     }
     if (url.includes("/git/trees/")) {
       const tree = [
-        ...Object.keys(gh.lockfiles ?? { "pnpm-lock.yaml": 1 }).map((path) => ({
-          path,
-          type: "blob",
-        })),
+        ...Object.keys({ ...(gh.lockfiles ?? { "pnpm-lock.yaml": 1 }), ...gh.bigLockfiles }).map(
+          (path) => ({
+            path,
+            type: "blob",
+          }),
+        ),
         { path: "src/index.ts", type: "blob" },
       ];
       return json({ tree });
+    }
+    const blob = url.match(/\/git\/blobs\/([0-9a-f]{40})$/);
+    if (blob) {
+      const found = Object.entries(gh.bigLockfiles ?? {}).find(
+        ([path]) => blobShaOf(path) === blob[1],
+      );
+      return gh.blobFails || found === undefined
+        ? json({}, 500)
+        : json({ content: b64(found[1]), encoding: "base64" });
     }
     const contents = url.match(/\/contents\/(.+?)\?ref=/);
     if (contents) {
@@ -53,6 +72,9 @@ const fakeFetch = (gh: FakeGitHub): typeof fetch => {
         return gh.t3Json === undefined
           ? json({}, 404)
           : json({ content: b64(gh.t3Json), encoding: "base64" });
+      }
+      if (gh.bigLockfiles?.[path] !== undefined) {
+        return json({ encoding: "none", content: "", sha: blobShaOf(path), size: 2_050_878 });
       }
       const lock = gh.lockfiles?.[path] ?? (path === "pnpm-lock.yaml" ? LOCK : undefined);
       return lock === undefined ? json({}, 404) : json({ content: b64(lock), encoding: "base64" });
@@ -135,6 +157,28 @@ describe("makeKeyPartsResolver", () => {
     const gh: FakeGitHub = { headMissing: true, seenAuth: [] };
     const resolve = makeKeyPartsResolver({ identity, fetchFn: fakeFetch(gh) });
     await expect(resolve("acme/app", "main")).rejects.toThrow("github-read-failed");
+  });
+});
+
+describe("makeKeyPartsResolver, lockfiles over 1 MB", () => {
+  it("reads a lockfile the contents API will not serve through the blob API", async () => {
+    const big = "x".repeat(2_050_878);
+    const gh: FakeGitHub = { bigLockfiles: { "pnpm-lock.yaml": big }, seenAuth: [] };
+    const resolve = makeKeyPartsResolver({ identity, fetchFn: fakeFetch(gh) });
+    const parts = await resolve("Acme/App", "main");
+    expect(parts.keyParts.lockfileHashes["pnpm-lock.yaml"]).toBe(
+      createHash("sha256").update(big).digest("hex"),
+    );
+  });
+
+  it("still fails by error name only when the blob read fails", async () => {
+    const gh: FakeGitHub = {
+      bigLockfiles: { "pnpm-lock.yaml": "x" },
+      blobFails: true,
+      seenAuth: [],
+    };
+    const resolve = makeKeyPartsResolver({ identity, fetchFn: fakeFetch(gh) });
+    await expect(resolve("Acme/App", "main")).rejects.toThrow("github-read-failed");
   });
 });
 
